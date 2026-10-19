@@ -247,6 +247,14 @@ cckit session bookmark ls --json
 cckit session bookmark tag 7568e813 urgent
 cckit session bookmark tag 7568e813 --rm infra
 
+# Change part of a bookmark and keep the rest (short: u): add a tag, rename, or
+# record the tmux pane on one bookmarked before panes were recorded. Without an id it
+# means the session in this terminal, like --current
+cckit session bookmark update
+cckit session bookmark update --tag urgent
+cckit session bookmark update --current "auth v2"
+cckit session bookmark update 7568e813
+
 # Print just the id, for use in another command
 cckit session bookmark id auth
 

@@ -50,7 +50,7 @@ a dependency).
 `infer_subcommands`: `s` is ambiguous between `session`, `skill` and `status`, so inference
 rejects the shortest form anyone actually wants to type. `ls` is `l` at every level;
 `session` `s`, `skill` `sk`, `mcp` `mc`, `monitor` `mon`, `agent` `a`, `marketplace` `mk`;
-under `session` `s`/`r`/`b` for search/recent/bookmark, and under `bookmark` `s`/`l`/`i`/`t`.
+under `session` `s`/`r`/`b` for search/recent/bookmark, and under `bookmark` `s`/`l`/`i`/`t`/`u` (`u` is `update`).
 `bookmark ls --group-by` is `-g`, and its values take `p`/`t` aliases (`s b l -g t`);
 `--recent` is `-r` (`s b l -r`).
 `install`, `uninstall`, `hook`, `sync` and `focus` are deliberately left unabbreviated, and
@@ -130,7 +130,11 @@ displaced so `set` can print `renamed … from … to …`, which is what makes 
 fired in the wrong terminal visible. `set` replaces the whole bookmark, so `edit_tags`
 (`bookmark tag`) exists for adding or dropping one tag without retyping the name; it
 reports tags that were already set or were not there to remove, and refuses an edit that
-would leave a nameless bookmark with no tags (`rm` is how you delete one). `hide` /
+would leave a nameless bookmark with no tags (`rm` is how you delete one). `update`
+(`BookmarkStore::update`) is `set` without retyping: a name replaces, tags are added,
+and a cwd or tmux pane found for a running session replaces the recorded one while a
+missing one keeps it; it only edits an existing bookmark and leaves `hidden` alone, which is also why
+no id means `--current` there (unlike `set`, where guessing would create a bookmark). `hide` /
 `unhide` set `hidden`, a reversible `rm`: a hidden bookmark stays in the file (the field is
 omitted while false, so older files read unchanged) but `lookup` skips it in every net,
 `attach_bookmarks` does not attach it, and `ls` leaves it out unless `--all`, where it is

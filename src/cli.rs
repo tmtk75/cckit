@@ -400,6 +400,35 @@ order. Several matches print the candidates on stderr and exit 2 rather than gue
         query: String,
     },
 
+    /// Update an existing bookmark: rename, add tags, refresh its tmux pane
+    #[command(after_help = "\
+Keeps whatever is not given: no name keeps the name, and --tag adds to the tags already
+there (remove one with `bookmark tag --rm`). The tmux pane and working directory are
+looked up again and replace the recorded ones when the session is running; otherwise the
+recorded ones stay.
+
+  cckit session bookmark update                 # this terminal's session: refresh the tmux pane
+  cckit session bookmark update -c --tag infra  # add a tag
+  cckit session bookmark update -c \"auth v2\"    # rename")]
+    #[command(visible_alias = "u")]
+    Update {
+        /// Session id, or a leading fragment of one (omit for the session in this terminal)
+        session_id: Option<String>,
+
+        /// New name; omit to keep the current one
+        name: Option<String>,
+
+        #[arg(short, long, help = "Update the session running in this terminal")]
+        current: bool,
+
+        #[arg(
+            long = "tag",
+            value_name = "TAG",
+            help = "Tag to add (repeatable, or comma-separated)"
+        )]
+        tags: Vec<String>,
+    },
+
     /// Add or remove tags on an existing bookmark, leaving its name alone
     #[command(visible_alias = "t")]
     Tag {
@@ -7624,6 +7653,25 @@ pub fn run() {
                             };
                             bookmark::run_set(target, name, tags)
                         }
+                        BookmarkCommands::Update {
+                            session_id,
+                            name,
+                            current,
+                            tags,
+                        } => {
+                            // Same reading as `set`: under --current a lone argument is
+                            // the name. With no argument at all it is --current too:
+                            // `update` only edits a bookmark that exists, so guessing the
+                            // session cannot create one by mistake.
+                            let (target, name) = match (current, session_id, name) {
+                                (true, first, second) => {
+                                    (bookmark::Target::Current, second.or(first))
+                                }
+                                (false, Some(id), name) => (bookmark::Target::Id(id), name),
+                                (false, None, _) => (bookmark::Target::Current, None),
+                            };
+                            bookmark::run_update(target, name, tags)
+                        }
                         BookmarkCommands::Ls {
                             tag,
                             here,
@@ -8382,6 +8430,10 @@ mod alias_tests {
         assert!(matches!(
             bookmark(&["cckit", "s", "b", "t", "7568", "cckit"]),
             BookmarkCommands::Tag { .. }
+        ));
+        assert!(matches!(
+            bookmark(&["cckit", "s", "b", "u", "-c", "--tag", "infra"]),
+            BookmarkCommands::Update { current: true, .. }
         ));
     }
 

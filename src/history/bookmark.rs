@@ -141,6 +141,26 @@ pub struct TagEdit {
     pub noop: Vec<String>,
 }
 
+/// What `update` should change; anything left `None` or empty stays as it is.
+#[derive(Debug, Clone, Default)]
+pub struct BookmarkPatch {
+    pub name: Option<String>,
+    /// Added to the existing tags, never replacing them.
+    pub tags: Vec<String>,
+    pub cwd: Option<String>,
+    pub tmux: Option<TmuxPlace>,
+}
+
+/// What an update did, so the caller can show the change rather than only the result.
+#[derive(Debug)]
+pub struct UpdateOutcome {
+    pub before: Bookmark,
+    pub after: Bookmark,
+    pub added: Vec<String>,
+    /// Tags asked for that were already there.
+    pub already: Vec<String>,
+}
+
 /// Why a draft could not be stored.
 #[derive(Debug, PartialEq)]
 pub enum BookmarkError {
@@ -333,6 +353,63 @@ impl BookmarkStore {
         })?
     }
 
+    /// Change part of an existing bookmark and keep the rest: `set` without retyping.
+    ///
+    /// A name replaces the old one, tags are added to what is there, and a found cwd or
+    /// tmux pane replaces the recorded one while a missing one keeps it. Unlike `set`,
+    /// a hidden bookmark stays hidden: this is an edit, not a fresh bookmark.
+    pub fn update(
+        &self,
+        session_id: &str,
+        patch: BookmarkPatch,
+        now: DateTime<Utc>,
+    ) -> io::Result<UpdateOutcome> {
+        let name = patch
+            .name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+        let wanted = normalize_tags(&patch.tags);
+        self.with_lock(|book| -> io::Result<UpdateOutcome> {
+            let Some(before) = book.bookmarks.get(session_id).cloned() else {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("no bookmark on session {session_id}"),
+                ));
+            };
+
+            let mut after = before.clone();
+            if let Some(name) = name {
+                after.name = name;
+            }
+            let mut added = Vec::new();
+            let mut already = Vec::new();
+            for tag in wanted {
+                if after.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+                    already.push(tag);
+                } else {
+                    after.tags.push(tag.clone());
+                    added.push(tag);
+                }
+            }
+            if patch.cwd.is_some() {
+                after.cwd = patch.cwd;
+            }
+            if patch.tmux.is_some() {
+                after.tmux = patch.tmux;
+            }
+            if after != before {
+                after.updated_at = now;
+            }
+            book.bookmarks.insert(session_id.to_string(), after.clone());
+            Ok(UpdateOutcome {
+                before,
+                after,
+                added,
+                already,
+            })
+        })?
+    }
+
     /// Hide or unhide the bookmark for `session_id`. Returns whether anything changed;
     /// `NotFound` when the session carries no bookmark.
     pub fn set_hidden(
@@ -444,39 +521,161 @@ pub enum Target {
     Id(String),
 }
 
+/// The session `--current` means, as (id, cwd, start time), or `None` after explaining
+/// on stderr why none was found. `usage` is the id-taking form to suggest instead.
+fn current_target_session(usage: &str) -> Option<(String, Option<String>, Option<DateTime<Utc>>)> {
+    let store = crate::monitor::storage::Storage::new().load();
+    let codex_thread = std::env::var(CODEX_THREAD_ENV).ok();
+    let tty = current_tty();
+    match resolve_current(&store, codex_thread.as_deref(), &tty) {
+        CurrentTarget::Live(session) => Some((
+            session.session_id.clone(),
+            Some(session.cwd.clone()),
+            Some(session.created_at),
+        )),
+        // No hook has recorded the thread yet; the id is still exact, and the
+        // command runs in the session's working directory.
+        CurrentTarget::CodexThread(id) => Some((
+            id,
+            std::env::current_dir()
+                .ok()
+                .map(|d| d.display().to_string()),
+            None,
+        )),
+        CurrentTarget::NotFound => {
+            eprintln!("error: no live session found on this terminal ({tty}).");
+            eprintln!(
+                "hint: run it from inside the session (`!cckit ...`), or give the id: \
+                 `cckit session bookmark {usage}`."
+            );
+            None
+        }
+    }
+}
+
+/// The tmux pane of a running session: the monitor store knows the terminal of any
+/// running session, and `--current` is on this one by definition, even before a hook
+/// has recorded it.
+fn tmux_place_of(session_id: &str, current: bool) -> Option<TmuxPlace> {
+    live_tty(&crate::monitor::storage::Storage::new().load(), session_id)
+        .or_else(|| current.then(current_tty))
+        .as_deref()
+        .and_then(tmux_place_for_tty)
+}
+
+/// `cckit session bookmark update`: change part of an existing bookmark, keeping the
+/// rest. Returns the process exit code.
+pub fn run_update(target: Target, name: Option<String>, tags: Vec<String>) -> io::Result<i32> {
+    let current = matches!(target, Target::Current);
+    let store = BookmarkStore::new();
+    let (session_id, cwd) = match target {
+        Target::Current => match current_target_session("update <ID>") {
+            Some((id, cwd, _)) => (id, cwd),
+            None => return Ok(1),
+        },
+        // Only bookmarked sessions can be updated, so the prefix is resolved against
+        // them, like `tag`. The cwd is left as recorded: without a live session there
+        // is nothing fresher to replace it with.
+        Target::Id(prefix) => {
+            let book = store.load()?;
+            let ids: Vec<String> = book
+                .entries_newest_first()
+                .into_iter()
+                .map(|(id, _)| id.to_string())
+                .collect();
+            match resolve_prefix(&prefix, &ids) {
+                Resolution::Unique(id) => (id, None),
+                Resolution::None => {
+                    eprintln!("error: no bookmarked session matches \"{prefix}\".");
+                    return Ok(1);
+                }
+                Resolution::Ambiguous(candidates) => {
+                    eprintln!(
+                        "error: \"{prefix}\" matches {} bookmarks:",
+                        candidates.len()
+                    );
+                    for id in candidates.iter().take(10) {
+                        eprintln!("  {id}");
+                    }
+                    return Ok(2);
+                }
+            }
+        }
+    };
+
+    let patch = BookmarkPatch {
+        name,
+        tags,
+        cwd,
+        tmux: tmux_place_of(&session_id, current),
+    };
+    let found_pane = patch.tmux.is_some();
+    match store.update(&session_id, patch, Utc::now()) {
+        Ok(outcome) => {
+            print!("{}", update_report(&session_id, &outcome, found_pane));
+            Ok(0)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            eprintln!("error: {e}; bookmark it first with `cckit session bookmark set`.");
+            Ok(1)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// What `update` prints: the bookmark as it now reads, then one line per thing that
+/// changed, so a run that changed nothing says so instead of looking like success.
+fn update_report(session_id: &str, outcome: &UpdateOutcome, found_pane: bool) -> String {
+    let oneline = crate::history::format::bookmark_oneline;
+    let (before, after) = (&outcome.before, &outcome.after);
+    let mut out = format!("{session_id} is now {}\n", oneline(after));
+    if before.name != after.name {
+        out.push_str(&format!(
+            "  renamed from \"{}\"\n",
+            if before.name.is_empty() {
+                "(no name)"
+            } else {
+                &before.name
+            }
+        ));
+    }
+    if !outcome.added.is_empty() {
+        out.push_str(&format!("  added {}\n", outcome.added.join(" ")));
+    }
+    for tag in &outcome.already {
+        out.push_str(&format!("  {tag} was already set\n"));
+    }
+    if before.cwd != after.cwd {
+        out.push_str(&format!(
+            "  cwd {}\n",
+            after.cwd.as_deref().unwrap_or_default()
+        ));
+    }
+    match (&before.tmux, &after.tmux, found_pane) {
+        (old, Some(new), true) if old.as_ref() != Some(new) => out.push_str(&format!(
+            "  tmux {}:{} {}\n",
+            new.session, new.window_name, new.pane
+        )),
+        (_, Some(_), true) => out.push_str("  tmux pane unchanged\n"),
+        (_, Some(kept), false) => out.push_str(&format!(
+            "  tmux not found (session not running in tmux); kept {}:{} {}\n",
+            kept.session, kept.window_name, kept.pane
+        )),
+        (_, None, _) => {
+            out.push_str("  tmux not found (session not running in tmux); none recorded\n")
+        }
+    }
+    out
+}
+
 /// `cckit session bookmark set`. Returns the process exit code.
 pub fn run_set(target: Target, name: Option<String>, tags: Vec<String>) -> io::Result<i32> {
     let current = matches!(target, Target::Current);
     let (session_id, cwd, started_at) = match target {
-        Target::Current => {
-            let store = crate::monitor::storage::Storage::new().load();
-            let codex_thread = std::env::var(CODEX_THREAD_ENV).ok();
-            let tty = current_tty();
-            match resolve_current(&store, codex_thread.as_deref(), &tty) {
-                CurrentTarget::Live(session) => (
-                    session.session_id.clone(),
-                    Some(session.cwd.clone()),
-                    Some(session.created_at),
-                ),
-                // No hook has recorded the thread yet; the id is still exact, and the
-                // command runs in the session's working directory.
-                CurrentTarget::CodexThread(id) => (
-                    id,
-                    std::env::current_dir()
-                        .ok()
-                        .map(|d| d.display().to_string()),
-                    None,
-                ),
-                CurrentTarget::NotFound => {
-                    eprintln!("error: no live session found on this terminal ({tty}).");
-                    eprintln!(
-                        "hint: run it from inside the session (`!cckit ...`), or give the id: \
-                         `cckit session bookmark set <ID> <NAME>`."
-                    );
-                    return Ok(1);
-                }
-            }
-        }
+        Target::Current => match current_target_session("set <ID> <NAME>") {
+            Some(found) => found,
+            None => return Ok(1),
+        },
         Target::Id(prefix) => {
             let paths = transcript_paths();
             let ids: Vec<String> = paths
@@ -513,16 +712,12 @@ pub fn run_set(target: Target, name: Option<String>, tags: Vec<String>) -> io::R
         }
     };
 
-    // The monitor store knows the terminal of any running session; `--current` is on
-    // this one by definition, even before a hook has recorded it.
-    let tty = live_tty(&crate::monitor::storage::Storage::new().load(), &session_id)
-        .or_else(|| current.then(current_tty));
     let draft = BookmarkDraft {
         name: name.unwrap_or_default(),
         tags,
         cwd,
         session_started_at: started_at,
-        tmux: tty.as_deref().and_then(tmux_place_for_tty),
+        tmux: tmux_place_of(&session_id, current),
     };
     let store = BookmarkStore::new();
     match store.upsert(&session_id, draft, Utc::now()) {
@@ -2896,5 +3091,142 @@ mod tmux_place_tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed[0]["tmux"]["pane"], "%7");
         assert_eq!(parsed[0]["tmux"]["session"], "work");
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use tempfile::TempDir;
+
+    fn at(secs: i64) -> DateTime<Utc> {
+        Utc.timestamp_opt(1_700_000_000 + secs, 0).unwrap()
+    }
+
+    fn place(pane: &str) -> TmuxPlace {
+        TmuxPlace {
+            pane: pane.into(),
+            session: "work".into(),
+            window: "2".into(),
+            window_name: "api".into(),
+        }
+    }
+
+    /// A store holding "auth work #auth" in /p/one, recorded in pane %7.
+    fn seeded() -> (TempDir, BookmarkStore) {
+        let dir = TempDir::new().unwrap();
+        let store = BookmarkStore::at(dir.path());
+        let draft = BookmarkDraft {
+            name: "auth work".into(),
+            tags: vec!["auth".into()],
+            cwd: Some("/p/one".into()),
+            tmux: Some(place("%7")),
+            ..Default::default()
+        };
+        store.upsert("abc", draft, at(0)).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn an_empty_update_keeps_everything() {
+        let (_dir, store) = seeded();
+        let out = store
+            .update("abc", BookmarkPatch::default(), at(5))
+            .unwrap();
+        assert_eq!(out.after, out.before);
+        // Nothing changed, so the bookmark does not jump to the top of `ls`.
+        assert_eq!(out.after.updated_at, at(0));
+    }
+
+    #[test]
+    fn tags_are_added_and_the_name_is_kept() {
+        let (_dir, store) = seeded();
+        let patch = BookmarkPatch {
+            tags: vec!["AUTH".into(), "infra,urgent".into()],
+            ..Default::default()
+        };
+        let out = store.update("abc", patch, at(5)).unwrap();
+        assert_eq!(out.after.name, "auth work");
+        assert_eq!(out.after.tags, vec!["auth", "infra", "urgent"]);
+        assert_eq!(out.added, vec!["infra", "urgent"]);
+        assert_eq!(out.already, vec!["AUTH"]);
+        assert_eq!(out.after.updated_at, at(5));
+    }
+
+    #[test]
+    fn a_name_replaces_and_a_found_pane_moves_but_a_missing_one_is_kept() {
+        let (_dir, store) = seeded();
+        let patch = BookmarkPatch {
+            name: Some("  auth v2 ".into()),
+            tmux: Some(place("%9")),
+            ..Default::default()
+        };
+        let out = store.update("abc", patch, at(5)).unwrap();
+        assert_eq!(out.after.name, "auth v2");
+        assert_eq!(out.after.tags, vec!["auth"]);
+        assert_eq!(out.after.tmux, Some(place("%9")));
+
+        let out = store
+            .update("abc", BookmarkPatch::default(), at(6))
+            .unwrap();
+        assert_eq!(out.after.tmux, Some(place("%9")));
+        assert_eq!(out.after.cwd.as_deref(), Some("/p/one"));
+    }
+
+    #[test]
+    fn a_blank_name_does_not_erase_the_old_one() {
+        let (_dir, store) = seeded();
+        let patch = BookmarkPatch {
+            name: Some("   ".into()),
+            ..Default::default()
+        };
+        let out = store.update("abc", patch, at(5)).unwrap();
+        assert_eq!(out.after.name, "auth work");
+    }
+
+    #[test]
+    fn a_hidden_bookmark_stays_hidden() {
+        let (_dir, store) = seeded();
+        store.set_hidden("abc", true, at(1)).unwrap();
+        let patch = BookmarkPatch {
+            tags: vec!["x".into()],
+            ..Default::default()
+        };
+        let out = store.update("abc", patch, at(5)).unwrap();
+        assert!(out.after.hidden);
+    }
+
+    #[test]
+    fn updating_a_session_without_a_bookmark_is_an_error() {
+        let (_dir, store) = seeded();
+        let err = store
+            .update("nope", BookmarkPatch::default(), at(5))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn the_report_says_what_changed_and_what_was_kept() {
+        let (_dir, store) = seeded();
+        let patch = BookmarkPatch {
+            tags: vec!["auth".into(), "infra".into()],
+            tmux: Some(place("%9")),
+            ..Default::default()
+        };
+        let out = store.update("abc", patch, at(5)).unwrap();
+        let report = update_report("abc", &out, true);
+        assert!(report.contains("  added infra\n"), "got: {report}");
+        assert!(report.contains("  auth was already set\n"), "got: {report}");
+        assert!(report.contains("  tmux work:api %9\n"), "got: {report}");
+
+        let out = store
+            .update("abc", BookmarkPatch::default(), at(6))
+            .unwrap();
+        let report = update_report("abc", &out, false);
+        assert!(
+            report.contains("tmux not found (session not running in tmux); kept work:api %9"),
+            "got: {report}"
+        );
     }
 }
