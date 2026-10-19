@@ -13,7 +13,8 @@
 # linked worktree) the original checkout is used instead, because worktrees are
 # throwaway and are often gone by the time a bookmark is picked.
 #
-# When a Claude Code process already holds the session, it is focused instead of
+# When a Claude Code process (or a Codex TUI, found through the terminal cckit's
+# hook recorded for the thread) already holds the session, it is focused instead of
 # starting a second one. Its tmux window and pane are selected, then the Ghostty
 # tab showing its tmux session is brought forward (`cckit session focus`, which
 # matches tab titles against the session name). Only when no terminal shows that
@@ -65,6 +66,33 @@ _cckit_bookmark_live_session() {
       kill -0 "$pid" 2>/dev/null || continue
       print -r -- "$pid $pane"
       return
+    done
+}
+
+# Print "<pid> <tmux pane id>" of a running Codex TUI holding the thread, or
+# nothing. The TUI hands its turns to a shared `codex app-server` daemon, so no
+# process names the thread; cckit's hook records the TUI's terminal in
+# sessions.json instead (`find_codex_tui_tty`), and a codex process still on
+# that terminal is taken as the one holding it. A terminal back at its shell
+# prompt has no codex process, so a thread that was quit reads as not running.
+_cckit_bookmark_live_codex() {
+  local store tty pid comm pane
+  for store in ~/Library/Application\ Support/cckit/sessions.json \
+    ~/.local/share/cckit/sessions.json; do
+    [[ -f $store ]] && break
+  done
+  [[ -f $store ]] || return
+  jq -r --arg id "$1" '[.sessions[] | select(.session_id == $id and .tty != "unknown")]
+      | sort_by(.updated_at) | reverse | .[].tty' "$store" 2>/dev/null |
+    while read -r tty; do
+      ps -t "${tty#/dev/}" -o pid=,comm= 2>/dev/null |
+        while read -r pid comm; do
+          [[ ${comm:t} == codex* ]] || continue
+          pane=$(tmux list-panes -a -F '#{pane_tty} #{pane_id}' 2>/dev/null |
+            awk -v t="$tty" '$1 == t { print $2; exit }')
+          print -r -- "$pid $pane"
+          return
+        done
     done
 }
 
@@ -177,13 +205,14 @@ cckit-bookmark-resume() {
   # A bookmark may point at a Codex thread; its rollout file carries the id.
   if [[ -n $(find ~/.codex/sessions -name "*$id*" -print -quit 2>/dev/null) ]]; then
     agent=(codex resume "$id")
+    live=$(_cckit_bookmark_live_codex "$id")
   else
     agent=(claude --resume "$id")
     live=$(_cckit_bookmark_live_session "$id")
-    pid=${live%% *} pane=${live#* }
-    # Drop a pane that has been closed since the process registered.
-    _cckit_bookmark_pane_exists "$pane" || pane=
   fi
+  pid=${live%% *} pane=${live#* }
+  # Drop a pane that has been closed since the process registered.
+  _cckit_bookmark_pane_exists "$pane" || pane=
 
   if [[ -t 1 ]]; then
     bold=$'\e[1m' dim=$'\e[2m' mag=$'\e[35m' rst=$'\e[0m'
