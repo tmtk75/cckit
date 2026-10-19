@@ -693,6 +693,7 @@ mod label_tests {
                 bookmarked_at: ts,
                 updated_at: ts,
                 hidden: false,
+                tmux: None,
             }),
         }
     }

@@ -396,6 +396,7 @@ mod label_tests {
                     bookmarked_at: ts,
                     updated_at: ts,
                     hidden: false,
+                    tmux: None,
                 }),
             },
             matched_turn_indices: if bookmark_matched { vec![] } else { vec![0] },

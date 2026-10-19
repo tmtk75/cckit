@@ -106,7 +106,12 @@ session by terminal: `current_tty` walks up to five levels of the process tree b
 command run from a tool call sits in a shell with no controlling terminal, and a `tty` of
 `unknown` matches nothing (Codex Desktop sessions record `unknown` too, so matching on it
 would bookmark an unrelated session). `bookmark ls` and `bookmark id` read only `bookmarks.json`, which is why `cwd` and
-`session_started_at` are copied into each bookmark when it is written. The one thing `ls`
+`session_started_at` are copied into each bookmark when it is written. `tmux` (pane id,
+session, window) is recorded the same way when the session is running inside tmux:
+`live_tty` takes the terminal from the monitor store (or `current_tty` under `--current`)
+and `tmux_place_for_tty` matches it against `tmux list-panes -a`. A later `set` that finds
+no pane keeps the recorded one. `scripts/shell/cckit-bookmark.zsh` reads it from
+`ls --json` to resume a stopped session back in that pane. The one thing `ls`
 adds on top is the age column (`3h ago`, when the session was last talked to): `Activity`
 walks `~/.claude/projects` for the listed ids' transcripts and reads each one's last turn
 timestamp from the file's tail (`loader::last_turn_at`, 64 KiB chunks backwards, in

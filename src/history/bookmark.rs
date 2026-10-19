@@ -35,6 +35,22 @@ pub struct Bookmark {
     /// stores written before this field existed read unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// The tmux pane the session ran in when it was bookmarked, so a resume can go back
+    /// there instead of starting wherever the user happens to be. `None` outside tmux,
+    /// or when the session was not running at the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmux: Option<TmuxPlace>,
+}
+
+/// Where in tmux a session ran. The pane id is exact but lives only as long as the tmux
+/// server; the session and window names survive a server restart that rebuilds the same
+/// layout, which is why both are kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TmuxPlace {
+    pub pane: String,
+    pub session: String,
+    pub window: String,
+    pub window_name: String,
 }
 
 impl Bookmark {
@@ -59,6 +75,7 @@ pub struct BookmarkDraft {
     pub tags: Vec<String>,
     pub cwd: Option<String>,
     pub session_started_at: Option<DateTime<Utc>>,
+    pub tmux: Option<TmuxPlace>,
 }
 
 /// Every bookmark, as loaded from disk.
@@ -235,6 +252,9 @@ impl BookmarkStore {
                 updated_at: now,
                 // `set` replaces the whole bookmark, so naming a hidden one brings it back.
                 hidden: false,
+                // Renaming a session that has since exited finds no pane; that is no
+                // reason to forget the one recorded while it ran.
+                tmux: draft.tmux.or_else(|| existing.and_then(|e| e.tmux.clone())),
             };
             // Only a change in what the bookmark says counts as a replacement: rerunning
             // the same command is not a loss and must not be announced as one.
@@ -426,6 +446,7 @@ pub enum Target {
 
 /// `cckit session bookmark set`. Returns the process exit code.
 pub fn run_set(target: Target, name: Option<String>, tags: Vec<String>) -> io::Result<i32> {
+    let current = matches!(target, Target::Current);
     let (session_id, cwd, started_at) = match target {
         Target::Current => {
             let store = crate::monitor::storage::Storage::new().load();
@@ -492,11 +513,16 @@ pub fn run_set(target: Target, name: Option<String>, tags: Vec<String>) -> io::R
         }
     };
 
+    // The monitor store knows the terminal of any running session; `--current` is on
+    // this one by definition, even before a hook has recorded it.
+    let tty = live_tty(&crate::monitor::storage::Storage::new().load(), &session_id)
+        .or_else(|| current.then(current_tty));
     let draft = BookmarkDraft {
         name: name.unwrap_or_default(),
         tags,
         cwd,
         session_started_at: started_at,
+        tmux: tty.as_deref().and_then(tmux_place_for_tty),
     };
     let store = BookmarkStore::new();
     match store.upsert(&session_id, draft, Utc::now()) {
@@ -1202,6 +1228,7 @@ pub fn format_list_json(entries: &[(&str, &Bookmark)], activity: &Activity) -> S
                 "bookmarked_at": bookmark.bookmarked_at.to_rfc3339(),
                 "updated_at": bookmark.updated_at.to_rfc3339(),
                 "hidden": bookmark.hidden,
+                "tmux": bookmark.tmux,
             })
         })
         .collect();
@@ -1230,6 +1257,49 @@ fn normalize_tty(raw: &str) -> Option<String> {
         return Some(name.to_string());
     }
     Some(format!("/dev/{name}"))
+}
+
+/// The terminal of the running session `session_id`, newest record first. `unknown`
+/// (Codex Desktop, or a terminal cckit could not identify) counts as none.
+fn live_tty(store: &crate::monitor::session::SessionStore, session_id: &str) -> Option<String> {
+    store
+        .sessions
+        .values()
+        .filter(|s| s.session_id == session_id && s.tty != "unknown")
+        .max_by_key(|s| s.updated_at)
+        .map(|s| s.tty.clone())
+}
+
+/// The tmux pane whose terminal is `tty`, or `None` when tmux is not running or no pane
+/// sits on it.
+fn tmux_place_for_tty(tty: &str) -> Option<TmuxPlace> {
+    let out = std::process::Command::new("tmux")
+        .args(["list-panes", "-a", "-F", TMUX_PANE_FORMAT])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    find_pane(&String::from_utf8_lossy(&out.stdout), tty)
+}
+
+/// Tab-separated, tty first; a window name may contain spaces but not a tab.
+const TMUX_PANE_FORMAT: &str =
+    "#{pane_tty}\t#{pane_id}\t#{session_name}\t#{window_index}\t#{window_name}";
+
+fn find_pane(listing: &str, tty: &str) -> Option<TmuxPlace> {
+    listing.lines().find_map(|line| {
+        let mut fields = line.splitn(5, '\t');
+        if fields.next()? != tty {
+            return None;
+        }
+        Some(TmuxPlace {
+            pane: fields.next()?.to_string(),
+            session: fields.next()?.to_string(),
+            window: fields.next()?.to_string(),
+            window_name: fields.next().unwrap_or_default().to_string(),
+        })
+    })
 }
 
 /// The terminal this command is attached to, looking up the process tree until one is
@@ -1679,6 +1749,7 @@ mod listing_tests {
             bookmarked_at: ts,
             updated_at: ts,
             hidden: false,
+            tmux: None,
         }
     }
 
@@ -2258,6 +2329,7 @@ mod listing_footer_tests {
             bookmarked_at: ts,
             updated_at: ts,
             hidden: false,
+            tmux: None,
         }
     }
 
@@ -2325,6 +2397,7 @@ mod ls_filter_tests {
             bookmarked_at: at(0),
             updated_at: at(0),
             hidden: false,
+            tmux: None,
         }
     }
 
@@ -2380,6 +2453,7 @@ mod ls_grouping_tests {
             bookmarked_at: at(0),
             updated_at: at(updated),
             hidden: false,
+            tmux: None,
         }
     }
 
@@ -2508,6 +2582,7 @@ mod group_render_tests {
             bookmarked_at: ts,
             updated_at: ts,
             hidden: false,
+            tmux: None,
         }
     }
 
@@ -2750,5 +2825,76 @@ mod hide_tests {
             "1 more is hidden; `cckit session bookmark ls --all` shows them\n"
         );
         assert!(hidden_note(3).starts_with("3 more are hidden"));
+    }
+}
+
+#[cfg(test)]
+mod tmux_place_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use tempfile::TempDir;
+
+    fn at(secs: i64) -> DateTime<Utc> {
+        Utc.timestamp_opt(1_700_000_000 + secs, 0).unwrap()
+    }
+
+    fn place(pane: &str) -> TmuxPlace {
+        TmuxPlace {
+            pane: pane.into(),
+            session: "work".into(),
+            window: "2".into(),
+            window_name: "api".into(),
+        }
+    }
+
+    #[test]
+    fn the_pane_on_the_sessions_terminal_is_found() {
+        let listing = "/dev/ttys001\t%1\tother\t0\tzsh\n\
+                       /dev/ttys008\t%7\twork\t2\tmy api\n";
+        let found = find_pane(listing, "/dev/ttys008").unwrap();
+        assert_eq!(found.pane, "%7");
+        assert_eq!(found.session, "work");
+        assert_eq!(found.window, "2");
+        // A window name may carry spaces.
+        assert_eq!(found.window_name, "my api");
+        assert_eq!(find_pane(listing, "/dev/ttys099"), None);
+    }
+
+    #[test]
+    fn renaming_an_exited_session_keeps_the_pane_it_ran_in() {
+        let dir = TempDir::new().unwrap();
+        let store = BookmarkStore::at(dir.path());
+        let draft = |name: &str, tmux: Option<TmuxPlace>| BookmarkDraft {
+            name: name.into(),
+            tmux,
+            ..Default::default()
+        };
+        store
+            .upsert("abc", draft("first", Some(place("%7"))), at(0))
+            .unwrap();
+        let kept = store.upsert("abc", draft("second", None), at(1)).unwrap();
+        assert_eq!(kept.bookmark.tmux, Some(place("%7")));
+
+        let moved = store
+            .upsert("abc", draft("third", Some(place("%9"))), at(2))
+            .unwrap();
+        assert_eq!(moved.bookmark.tmux, Some(place("%9")));
+    }
+
+    #[test]
+    fn the_json_listing_carries_the_pane() {
+        let dir = TempDir::new().unwrap();
+        let store = BookmarkStore::at(dir.path());
+        let draft = BookmarkDraft {
+            name: "x".into(),
+            tmux: Some(place("%7")),
+            ..Default::default()
+        };
+        store.upsert("abc", draft, at(0)).unwrap();
+        let book = store.load().unwrap();
+        let json = format_list_json(&book.entries_newest_first(), &Activity::none(at(0)));
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed[0]["tmux"]["pane"], "%7");
+        assert_eq!(parsed[0]["tmux"]["session"], "work");
     }
 }
