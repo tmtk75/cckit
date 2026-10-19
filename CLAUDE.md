@@ -51,7 +51,8 @@ a dependency).
 rejects the shortest form anyone actually wants to type. `ls` is `l` at every level;
 `session` `s`, `skill` `sk`, `mcp` `mc`, `monitor` `mon`, `agent` `a`, `marketplace` `mk`;
 under `session` `s`/`r`/`b` for search/recent/bookmark, and under `bookmark` `s`/`l`/`i`/`t`.
-`bookmark ls --group-by` is `-g`, and its values take `p`/`t` aliases (`s b l -g t`).
+`bookmark ls --group-by` is `-g`, and its values take `p`/`t` aliases (`s b l -g t`);
+`--recent` is `-r` (`s b l -r`).
 `install`, `uninstall`, `hook`, `sync` and `focus` are deliberately left unabbreviated, and
 `alias_tests` asserts they stay that way: those rewrite hook configuration, and a one-letter
 slip should not reach them. `Cli::command().debug_assert()` runs as a test so a new alias
@@ -136,7 +137,9 @@ ends with the store path so an empty result is not mistaken for cckit reading a 
 file. `--here` filters with `is_under`, which compares path segments rather than text so
 a worktree beside the repo (`proj-wt` next to `proj`) is not swept in; `--group-by`
 buckets with `group_by_path` / `group_by_tag`, both of which sort newest-first themselves
-rather than trusting the caller order. A bookmark appears under every tag it carries
+rather than trusting the caller order, by the same key as the flat list: bookmark time by
+default, or the `Activity` time under `--recent`, with transcript-less sessions
+last. A bookmark appears under every tag it carries
 (collapsing it would make `#design` fail to find something tagged `#design`), so the
 grouped footer counts rows, not bookmarks. Under `--group-by path` the rows drop the cwd
 column because the heading already carries it, and `--json` stays flat under every

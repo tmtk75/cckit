@@ -348,7 +348,7 @@ enum BookmarkCommands {
         tags: Vec<String>,
     },
 
-    /// List bookmarked sessions, most recently bookmarked first
+    /// List bookmarked sessions, most recently bookmarked first (-r: most recently talked to)
     #[command(visible_alias = "l")]
     Ls {
         #[arg(
@@ -374,6 +374,13 @@ enum BookmarkCommands {
             help = "Group the listing under headings: path (p) or tag (t)"
         )]
         group_by: Option<GroupByArg>,
+
+        #[arg(
+            short,
+            long,
+            help = "Order by when the session was last talked to, newest first"
+        )]
+        recent: bool,
 
         #[arg(long, help = "Emit results as a flat JSON array")]
         json: bool,
@@ -7622,8 +7629,20 @@ pub fn run() {
                             here,
                             all,
                             group_by,
+                            recent,
                             json,
-                        } => bookmark::run_ls(tag, here, all, group_by.map(Into::into), json),
+                        } => bookmark::run_ls(
+                            tag,
+                            here,
+                            all,
+                            group_by.map(Into::into),
+                            if recent {
+                                bookmark::SortBy::Active
+                            } else {
+                                bookmark::SortBy::Bookmarked
+                            },
+                            json,
+                        ),
                         BookmarkCommands::Id { query } => bookmark::run_id(&query),
                         BookmarkCommands::Tag {
                             session_id,
@@ -8326,6 +8345,22 @@ mod alias_tests {
             Some(GroupByArg::Tag)
         );
         assert_eq!(group_by(&["cckit", "s", "b", "l"]), None);
+    }
+
+    #[test]
+    fn recent_is_a_bare_flag_with_a_short_form() {
+        let recent = |argv: &[&str]| match parse(argv).command {
+            Some(Commands::Session {
+                command:
+                    Some(SessionCommands::Bookmark {
+                        command: BookmarkCommands::Ls { recent, .. },
+                    }),
+            }) => recent,
+            _ => panic!("{argv:?} is not bookmark ls"),
+        };
+        assert!(recent(&["cckit", "s", "b", "l", "-r"]));
+        assert!(recent(&["cckit", "s", "b", "l", "--recent"]));
+        assert!(!recent(&["cckit", "s", "b", "l"]));
     }
 
     #[test]

@@ -240,6 +240,7 @@ cckit session bookmark ls --tag auth
 cckit session bookmark ls --here            # only what ran in this directory or below
 cckit session bookmark ls --group-by path   # bucket by directory (short: -g p)
 cckit session bookmark ls --group-by tag    # bucket by tag (short: -g t)
+cckit session bookmark ls --recent          # by when the session was last talked to (short: -r)
 cckit session bookmark ls --json
 
 # Add or remove tags later, without retyping the name

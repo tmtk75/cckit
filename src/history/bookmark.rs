@@ -619,6 +619,7 @@ pub fn run_ls(
     here: bool,
     all: bool,
     group_by: Option<GroupBy>,
+    sort: SortBy,
     json: bool,
 ) -> io::Result<i32> {
     let store = BookmarkStore::new();
@@ -639,6 +640,7 @@ pub fn run_ls(
 
     let ids: Vec<&str> = entries.iter().map(|(id, _)| *id).collect();
     let activity = Activity::from_transcripts(Utc::now(), &ids);
+    sort_newest_first(&mut entries, sort, &activity);
     if json {
         // The JSON stays flat whatever the grouping: a `jq` consumer can bucket it however
         // it likes, and a shape that changes with a display flag is harder to depend on.
@@ -665,7 +667,7 @@ pub fn run_ls(
         Some(GroupBy::Path) => print!(
             "{}",
             format_groups(
-                &group_by_path(&entries),
+                &group_by_path(&entries, sort, &activity),
                 &activity,
                 &tz,
                 color,
@@ -674,7 +676,13 @@ pub fn run_ls(
         ),
         Some(GroupBy::Tag) => print!(
             "{}",
-            format_groups(&group_by_tag(&entries), &activity, &tz, color, store.path())
+            format_groups(
+                &group_by_tag(&entries, sort, &activity),
+                &activity,
+                &tz,
+                color,
+                store.path()
+            )
         ),
         None => print!(
             "{}",
@@ -910,19 +918,53 @@ pub struct Group<'a> {
     pub rows_show_cwd: bool,
 }
 
+/// Which time `bookmark ls` orders by. Newest first either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortBy {
+    /// When the bookmark was last written.
+    #[default]
+    Bookmarked,
+    /// When the session was last talked to (`Activity`). Sessions with no transcript
+    /// have no such time and go last, among themselves by bookmark time.
+    Active,
+}
+
+/// Sort newest first by `sort`, ties broken by bookmark time and then id so the order
+/// is stable across runs.
+pub fn sort_newest_first(entries: &mut [(&str, &Bookmark)], sort: SortBy, activity: &Activity) {
+    entries.sort_by(|a, b| {
+        let by_activity = match sort {
+            SortBy::Bookmarked => std::cmp::Ordering::Equal,
+            // `None < Some`, so comparing b to a also puts the unknown ones last.
+            SortBy::Active => activity.last_seen(b.0).cmp(&activity.last_seen(a.0)),
+        };
+        by_activity
+            .then(b.1.updated_at.cmp(&a.1.updated_at))
+            .then(a.0.cmp(b.0))
+    });
+}
+
 /// Sort newest first so grouping does not depend on how the caller happened to order
 /// its input: the first group, and the first row inside it, are then the most recent.
-fn newest_first<'a>(entries: &[(&'a str, &'a Bookmark)]) -> Vec<(&'a str, &'a Bookmark)> {
+fn newest_first<'a>(
+    entries: &[(&'a str, &'a Bookmark)],
+    sort: SortBy,
+    activity: &Activity,
+) -> Vec<(&'a str, &'a Bookmark)> {
     let mut sorted = entries.to_vec();
-    sorted.sort_by(|a, b| b.1.updated_at.cmp(&a.1.updated_at).then(a.0.cmp(b.0)));
+    sort_newest_first(&mut sorted, sort, activity);
     sorted
 }
 
 /// Bucket by the directory the session ran in, newest group first.
-pub fn group_by_path<'a>(entries: &[(&'a str, &'a Bookmark)]) -> Vec<Group<'a>> {
+pub fn group_by_path<'a>(
+    entries: &[(&'a str, &'a Bookmark)],
+    sort: SortBy,
+    activity: &Activity,
+) -> Vec<Group<'a>> {
     let heading_of = |b: &Bookmark| b.cwd.clone().unwrap_or_else(|| UNKNOWN_HEADING.to_string());
     let mut groups: Vec<Group<'a>> = Vec::new();
-    for (id, bookmark) in &newest_first(entries) {
+    for (id, bookmark) in &newest_first(entries, sort, activity) {
         let heading = heading_of(bookmark);
         match groups.iter_mut().find(|g| g.heading == heading) {
             Some(group) => group.entries.push((id, bookmark)),
@@ -940,11 +982,15 @@ pub fn group_by_path<'a>(entries: &[(&'a str, &'a Bookmark)]) -> Vec<Group<'a>> 
 ///
 /// A bookmark appears under every tag it carries. Collapsing it to one would mean
 /// searching `#design` and not finding something that is tagged `#design`.
-pub fn group_by_tag<'a>(entries: &[(&'a str, &'a Bookmark)]) -> Vec<Group<'a>> {
+pub fn group_by_tag<'a>(
+    entries: &[(&'a str, &'a Bookmark)],
+    sort: SortBy,
+    activity: &Activity,
+) -> Vec<Group<'a>> {
     let mut groups: Vec<Group<'a>> = Vec::new();
     let mut untagged: Vec<(&'a str, &'a Bookmark)> = Vec::new();
 
-    for (id, bookmark) in &newest_first(entries) {
+    for (id, bookmark) in &newest_first(entries, sort, activity) {
         if bookmark.tags.is_empty() {
             untagged.push((id, bookmark));
             continue;
@@ -2341,7 +2387,11 @@ mod ls_grouping_tests {
     fn grouping_by_path_puts_each_directory_under_its_own_heading() {
         let a = bookmark("a", &[], Some("/p/one"), 10);
         let b = bookmark("b", &[], Some("/p/two"), 20);
-        let groups = group_by_path(&[("a", &a), ("b", &b)]);
+        let groups = group_by_path(
+            &[("a", &a), ("b", &b)],
+            SortBy::Bookmarked,
+            &Activity::none(Utc::now()),
+        );
 
         let headings: Vec<&str> = groups.iter().map(|g| g.heading.as_str()).collect();
         // Newest group first, like every other listing in cckit.
@@ -2351,7 +2401,11 @@ mod ls_grouping_tests {
     #[test]
     fn a_bookmark_without_a_cwd_lands_in_a_named_bucket() {
         let a = bookmark("a", &[], None, 10);
-        let groups = group_by_path(&[("a", &a)]);
+        let groups = group_by_path(
+            &[("a", &a)],
+            SortBy::Bookmarked,
+            &Activity::none(Utc::now()),
+        );
         assert_eq!(groups[0].heading, "(unknown)");
     }
 
@@ -2359,7 +2413,11 @@ mod ls_grouping_tests {
     fn grouping_by_tag_lists_a_bookmark_under_each_of_its_tags() {
         // Dropping the duplicate would make "I searched #design and it wasn't there".
         let a = bookmark("a", &["cckit", "design"], None, 10);
-        let groups = group_by_tag(&[("a", &a)]);
+        let groups = group_by_tag(
+            &[("a", &a)],
+            SortBy::Bookmarked,
+            &Activity::none(Utc::now()),
+        );
 
         let headings: Vec<&str> = groups.iter().map(|g| g.heading.as_str()).collect();
         assert_eq!(headings, vec!["#cckit", "#design"]);
@@ -2371,7 +2429,11 @@ mod ls_grouping_tests {
     fn untagged_bookmarks_collect_at_the_end() {
         let a = bookmark("a", &["cckit"], None, 10);
         let b = bookmark("b", &[], None, 20);
-        let groups = group_by_tag(&[("b", &b), ("a", &a)]);
+        let groups = group_by_tag(
+            &[("b", &b), ("a", &a)],
+            SortBy::Bookmarked,
+            &Activity::none(Utc::now()),
+        );
 
         let headings: Vec<&str> = groups.iter().map(|g| g.heading.as_str()).collect();
         assert_eq!(headings, vec!["#cckit", "(no tag)"]);
@@ -2381,10 +2443,53 @@ mod ls_grouping_tests {
     fn tag_groups_are_ordered_by_their_newest_member() {
         let old = bookmark("old", &["alpha"], None, 10);
         let new = bookmark("new", &["zulu"], None, 20);
-        let groups = group_by_tag(&[("old", &old), ("new", &new)]);
+        let groups = group_by_tag(
+            &[("old", &old), ("new", &new)],
+            SortBy::Bookmarked,
+            &Activity::none(Utc::now()),
+        );
 
         let headings: Vec<&str> = groups.iter().map(|g| g.heading.as_str()).collect();
         assert_eq!(headings, vec!["#zulu", "#alpha"]);
+    }
+
+    /// `a` was talked to 1h ago, `b` 5h ago, `c` has no transcript.
+    fn talked_to() -> Activity {
+        let mut activity = Activity::none(at(0));
+        activity
+            .last_seen
+            .insert("a".into(), at(0) - chrono::Duration::hours(1));
+        activity
+            .last_seen
+            .insert("b".into(), at(0) - chrono::Duration::hours(5));
+        activity
+    }
+
+    #[test]
+    fn sorting_by_activity_puts_the_last_talked_to_first_and_the_unknown_last() {
+        // Bookmark times run the other way, so the order can only come from activity.
+        let a = bookmark("a", &[], None, 10);
+        let b = bookmark("b", &[], None, 20);
+        let c = bookmark("c", &[], None, 30);
+        let mut entries = vec![("c", &c), ("b", &b), ("a", &a)];
+
+        sort_newest_first(&mut entries, SortBy::Active, &talked_to());
+        let ids: Vec<&str> = entries.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+
+        sort_newest_first(&mut entries, SortBy::Bookmarked, &talked_to());
+        let ids: Vec<&str> = entries.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec!["c", "b", "a"]);
+    }
+
+    #[test]
+    fn groups_follow_the_sort_too() {
+        let a = bookmark("a", &[], Some("/p/one"), 10);
+        let b = bookmark("b", &[], Some("/p/two"), 20);
+        let groups = group_by_path(&[("a", &a), ("b", &b)], SortBy::Active, &talked_to());
+
+        let headings: Vec<&str> = groups.iter().map(|g| g.heading.as_str()).collect();
+        assert_eq!(headings, vec!["/p/one", "/p/two"]);
     }
 }
 
@@ -2415,7 +2520,11 @@ mod group_render_tests {
         // The heading already says where it ran; saying it again doubles the line length.
         let b = bookmark("work", &[], Some("/p/one"));
         let out = format_groups(
-            &group_by_path(&[("abc", &b)]),
+            &group_by_path(
+                &[("abc", &b)],
+                SortBy::Bookmarked,
+                &Activity::none(Utc::now()),
+            ),
             &Activity::none(Utc::now()),
             &tz(),
             false,
@@ -2429,7 +2538,11 @@ mod group_render_tests {
         // Here the heading is a tag, so the row is the only place the path can appear.
         let b = bookmark("work", &["cckit"], Some("/p/one"));
         let out = format_groups(
-            &group_by_tag(&[("abc", &b)]),
+            &group_by_tag(
+                &[("abc", &b)],
+                SortBy::Bookmarked,
+                &Activity::none(Utc::now()),
+            ),
             &Activity::none(Utc::now()),
             &tz(),
             false,
@@ -2442,7 +2555,11 @@ mod group_render_tests {
     fn the_footer_counts_rows_not_bookmarks_when_a_tag_repeats_one() {
         let b = bookmark("work", &["cckit", "design"], None);
         let out = format_groups(
-            &group_by_tag(&[("abc", &b)]),
+            &group_by_tag(
+                &[("abc", &b)],
+                SortBy::Bookmarked,
+                &Activity::none(Utc::now()),
+            ),
             &Activity::none(Utc::now()),
             &tz(),
             false,
