@@ -358,10 +358,12 @@ id) does not inherit the name of the one it continues.
 
 When the session runs inside tmux, `set` also records its pane (`tmux` in `ls --json`).
 `scripts/shell/cckit-bookmark.zsh` defines `cckit-bookmark-resume`, which picks a bookmark
-with fzf and resumes it back in that pane when the pane is at a shell prompt, or in a new
-window of the same tmux session when the pane is busy or gone. A bookmark written before
-panes were recorded goes to a pane at a shell prompt in the session's directory; among
-several, a window named after the directory wins, then the most recently used window.
+with fzf and resumes it back in that pane when the pane is at a shell prompt. Pane ids change
+when the tmux server restarts, so when the recorded one no longer sits in the recorded
+session and window, an idle pane in that window and directory is used (tmux-resurrect
+restores windows), then a new window in that tmux session. A bookmark with no recorded pane,
+or whose tmux session is gone, goes to a pane at a shell prompt in the session's directory;
+among several, a window named after the directory wins, then the most recently used window.
 
 ## ls Command
 
