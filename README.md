@@ -254,6 +254,7 @@ cckit session bookmark update
 cckit session bookmark update --tag urgent
 cckit session bookmark update --current "auth v2"
 cckit session bookmark update 7568e813
+cckit session bookmark update 7568e813 --cwd ~/proj-auth   # resume it from another checkout
 
 # Print just the id, for use in another command
 cckit session bookmark id auth
@@ -353,8 +354,9 @@ $ cckit session search auth
   bookmark: auth refactor #auth #infra
 ```
 
-Bookmarks are keyed by session id, so a session resumed with `--resume` (which starts a new
-id) does not inherit the name of the one it continues.
+Bookmarks are keyed by session id. `--resume` keeps the id, so a resumed session keeps its
+bookmark, even when resumed from another directory; `--fork-session` starts a new id, and
+the fork does not inherit the name of the one it continues.
 
 When the session runs inside tmux, `set` also records its pane (`tmux` in `ls --json`).
 `scripts/shell/cckit-bookmark.zsh` defines `cckit-bookmark-resume`, which picks a bookmark
@@ -364,6 +366,9 @@ session and window, an idle pane in that window and directory is used (tmux-resu
 restores windows), then a new window in that tmux session. A bookmark with no recorded pane,
 or whose tmux session is gone, goes to a pane at a shell prompt in the session's directory;
 among several, a window named after the directory wins, then the most recently used window.
+When another live Claude Code session is already working in the same jj checkout, it offers
+to create a jj workspace instead (prefilled as `~/<repo>-<bookmark name>`; clear the line to
+resume in place), resumes there, and records the new directory with `bookmark update --cwd`.
 
 ## ls Command
 

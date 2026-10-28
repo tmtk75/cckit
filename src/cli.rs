@@ -405,11 +405,12 @@ order. Several matches print the candidates on stderr and exit 2 rather than gue
 Keeps whatever is not given: no name keeps the name, and --tag adds to the tags already
 there (remove one with `bookmark tag --rm`). The tmux pane and working directory are
 looked up again and replace the recorded ones when the session is running; otherwise the
-recorded ones stay.
+recorded ones stay. --cwd records the working directory explicitly instead.
 
   cckit session bookmark update                 # this terminal's session: refresh the tmux pane
   cckit session bookmark update -c --tag infra  # add a tag
-  cckit session bookmark update -c \"auth v2\"    # rename")]
+  cckit session bookmark update -c \"auth v2\"    # rename
+  cckit session bookmark update -c --cwd ~/wt   # resume it from another checkout later")]
     #[command(visible_alias = "u")]
     Update {
         /// Session id, or a leading fragment of one (omit for the session in this terminal)
@@ -427,6 +428,13 @@ recorded ones stay.
             help = "Tag to add (repeatable, or comma-separated)"
         )]
         tags: Vec<String>,
+
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Record this working directory (an existing directory)"
+        )]
+        cwd: Option<std::path::PathBuf>,
     },
 
     /// Add or remove tags on an existing bookmark, leaving its name alone
@@ -7658,6 +7666,7 @@ pub fn run() {
                             name,
                             current,
                             tags,
+                            cwd,
                         } => {
                             // Same reading as `set`: under --current a lone argument is
                             // the name. With no argument at all it is --current too:
@@ -7670,7 +7679,7 @@ pub fn run() {
                                 (false, Some(id), name) => (bookmark::Target::Id(id), name),
                                 (false, None, _) => (bookmark::Target::Current, None),
                             };
-                            bookmark::run_update(target, name, tags)
+                            bookmark::run_update(target, name, tags, cwd)
                         }
                         BookmarkCommands::Ls {
                             tag,

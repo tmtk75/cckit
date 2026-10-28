@@ -563,9 +563,32 @@ fn tmux_place_of(session_id: &str, current: bool) -> Option<TmuxPlace> {
         .and_then(tmux_place_for_tty)
 }
 
+/// The directory `update --cwd` records: it must exist, and is stored absolute but
+/// unresolved, so a symlinked path reads back as it was typed.
+fn explicit_cwd(dir: &Path) -> Result<String, String> {
+    if !dir.is_dir() {
+        return Err(format!("not a directory: {}", dir.display()));
+    }
+    std::path::absolute(dir)
+        .map(|abs| abs.display().to_string())
+        .map_err(|e| format!("{}: {e}", dir.display()))
+}
+
 /// `cckit session bookmark update`: change part of an existing bookmark, keeping the
 /// rest. Returns the process exit code.
-pub fn run_update(target: Target, name: Option<String>, tags: Vec<String>) -> io::Result<i32> {
+pub fn run_update(
+    target: Target,
+    name: Option<String>,
+    tags: Vec<String>,
+    cwd: Option<PathBuf>,
+) -> io::Result<i32> {
+    let flag_cwd = match cwd.as_deref().map(explicit_cwd).transpose() {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("error: --cwd {e}");
+            return Ok(1);
+        }
+    };
     let current = matches!(target, Target::Current);
     let store = BookmarkStore::new();
     let (session_id, cwd) = match target {
@@ -606,7 +629,7 @@ pub fn run_update(target: Target, name: Option<String>, tags: Vec<String>) -> io
     let patch = BookmarkPatch {
         name,
         tags,
-        cwd,
+        cwd: flag_cwd.or(cwd),
         tmux: tmux_place_of(&session_id, current),
     };
     let found_pane = patch.tmux.is_some();
@@ -3228,5 +3251,23 @@ mod update_tests {
             report.contains("tmux not found (session not running in tmux); kept work:api %9"),
             "got: {report}"
         );
+    }
+
+    #[test]
+    fn an_explicit_cwd_is_recorded_absolute() {
+        // cargo runs tests from the crate root, where `src` exists.
+        let got = explicit_cwd(Path::new("src")).unwrap();
+        let want = std::env::current_dir().unwrap().join("src");
+        assert_eq!(got, want.display().to_string());
+    }
+
+    #[test]
+    fn an_explicit_cwd_must_be_an_existing_directory() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(explicit_cwd(&file).is_err());
+        assert!(explicit_cwd(&dir.path().join("gone")).is_err());
+        assert!(explicit_cwd(dir.path()).is_ok());
     }
 }

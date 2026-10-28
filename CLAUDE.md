@@ -44,7 +44,7 @@ them (`session ls --menubar`, `app --menubar-only`, the ratatui session monitor 
 ratatui `session search -i` browser were all removed on purpose, and `ratatui` is no longer
 a dependency).
 
-**CLI layer** (`src/cli.rs`, ~7900 lines): All subcommand definitions (clap derive), project scanning logic (`ls`, `prune`, `config`, `doctor`, `status`, `tidy-up`, `permissions`), YAML frontmatter parsing for skills/agents/commands, and dedicated `skill`/`mcp`/`agent` management subcommands (`ls`, `copy`, `promote`, `prune`, `remove`, `stale`, `how-to-remove`, `validate`). `mcp prune` removes stale MCP residue (orphaned `enabledMcpjsonServers`/`disabledMcpjsonServers` approvals and empty `.mcp.json` files); `mcp remove` deletes matching MCP server definitions across project/user/global scopes (plugin entries are reported, not removed); both are dry-run by default with `--execute` to apply and `.bak` backups. `skill remove` moves matching directory skills to a reversible trash (`<data_dir>/trash/`; marketplace/plugin untouched). `skill stale` mines Skill tool invocations from `~/.claude/projects/**/*.jsonl` to flag skills not fired in `--days N` (default 90), with an origin label (`self` / `external:marketplace` / `external:installed`).
+**CLI layer** (`src/cli.rs`, ~8500 lines): All subcommand definitions (clap derive), project scanning logic (`ls`, `prune`, `config`, `doctor`, `status`, `tidy-up`, `permissions`), YAML frontmatter parsing for skills/agents/commands, and dedicated `skill`/`mcp`/`agent` management subcommands (`ls`, `copy`, `promote`, `prune`, `remove`, `stale`, `how-to-remove`, `validate`). `mcp prune` removes stale MCP residue (orphaned `enabledMcpjsonServers`/`disabledMcpjsonServers` approvals and empty `.mcp.json` files); `mcp remove` deletes matching MCP server definitions across project/user/global scopes (plugin entries are reported, not removed); both are dry-run by default with `--execute` to apply and `.bak` backups. `skill remove` moves matching directory skills to a reversible trash (`<data_dir>/trash/`; marketplace/plugin untouched). `skill stale` mines Skill tool invocations from `~/.claude/projects/**/*.jsonl` to flag skills not fired in `--days N` (default 90), with an origin label (`self` / `external:marketplace` / `external:installed`).
 
 **Subcommand aliases** are explicit `visible_alias` attributes, not clap's
 `infer_subcommands`: `s` is ambiguous between `session`, `skill` and `status`, so inference
@@ -133,7 +133,9 @@ reports tags that were already set or were not there to remove, and refuses an e
 would leave a nameless bookmark with no tags (`rm` is how you delete one). `update`
 (`BookmarkStore::update`) is `set` without retyping: a name replaces, tags are added,
 and a cwd or tmux pane found for a running session replaces the recorded one while a
-missing one keeps it; it only edits an existing bookmark and leaves `hidden` alone, which is also why
+missing one keeps it (`--cwd` records a directory explicitly and wins over the found one;
+it must exist and is stored absolute, symlinks unresolved); it only edits an existing
+bookmark and leaves `hidden` alone, which is also why
 no id means `--current` there (unlike `set`, where guessing would create a bookmark). `hide` /
 `unhide` set `hidden`, a reversible `rm`: a hidden bookmark stays in the file (the field is
 omitted while false, so older files read unchanged) but `lookup` skips it in every net,
