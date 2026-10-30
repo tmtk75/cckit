@@ -18,9 +18,11 @@
 # hook recorded for the thread) already holds the session, it is focused instead of
 # starting a second one. Its tmux window and pane are selected, then the Ghostty
 # tab showing its tmux session is brought forward (`cckit session focus`, which
-# matches tab titles against the session name). Only when no terminal shows that
-# tmux session does the current client switch to it (or attach from outside
-# tmux). A running session outside tmux cannot be focused, so nothing starts.
+# matches tab titles against the session name). When no tab shows that tmux
+# session, or the tab cannot be brought forward, it fails and says where the
+# pane is: moving this terminal there instead would leave the session it shows
+# now without a terminal. A running session outside tmux cannot be focused, so
+# nothing starts.
 #
 # A session that is not running goes back to the tmux pane it was bookmarked
 # in (`bookmark set` records it): when that pane still sits in the recorded
@@ -150,25 +152,23 @@ _cckit_bookmark_pane_exists() {
 }
 
 # Bring a tmux pane in front of the user: select its window and pane, then
-# bring forward the terminal tab showing its tmux session, or move this client
-# there when no tab shows it.
+# bring forward the terminal tab showing its tmux session. Fails, naming the
+# pane, when no tab shows it or the tab cannot be brought forward; this
+# terminal is never moved there, since that would detach what it shows now.
 _cckit_bookmark_show_pane() {
-  local pane=$1 sess
+  local pane=$1 sess where err
   sess=$(tmux display-message -p -t "$pane" '#{session_name}')
+  where=$(tmux display-message -p -t "$pane" '#{session_name}:#{window_index} #{pane_id}')
   tmux select-window -t "$pane" && tmux select-pane -t "$pane" || return
   # Already in that tmux session: selecting the pane was the whole move.
   [[ -n $TMUX && $(tmux display-message -p -t "$TMUX_PANE" '#{session_name}') == "$sess" ]] && return
-  # Another terminal tab shows that session: bring the tab forward rather
-  # than replacing what this tab shows.
-  if [[ -n $(tmux list-clients -t "$sess" -F x 2>/dev/null) ]] &&
-    cckit session focus "$sess" >/dev/null; then
-    return
+  if [[ -z $(tmux list-clients -t "$sess" -F x 2>/dev/null) ]]; then
+    print -u2 "cckit-bookmark-resume: no terminal shows tmux session $sess; it is in $where"
+    return 1
   fi
-  if [[ -n $TMUX ]]; then
-    tmux switch-client -t "$pane"
-  else
-    tmux attach-session -t "$pane"
-  fi
+  err=$(NO_COLOR=1 cckit session focus "$sess" 2>&1 >/dev/null) && return
+  print -u2 "cckit-bookmark-resume: could not bring forward the tab showing $sess; it is in $where (${err:-cckit session focus failed})"
+  return 1
 }
 
 # Print a pane sitting at a shell prompt in the session's directory, or
