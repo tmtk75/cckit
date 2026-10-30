@@ -39,7 +39,8 @@
 # session resumes in, two agents would share one working copy. At a terminal
 # it then offers a new jj workspace, prefilled as ~/<checkout>-<bookmark name>
 # to accept, edit, or clear (clearing resumes in place as before), creates it
-# with `jj workspace add`, records it with `bookmark update --cwd` so the next
+# with `jj workspace add` (a path that already is a workspace of the checkout
+# is used as it is), records it with `bookmark update --cwd` so the next
 # resume goes there too, and resumes in it. This holds for a Codex thread as
 # well, but the other sessions are found through Claude Code's registry only,
 # so a Codex TUI in the checkout does not count.
@@ -104,17 +105,28 @@ _cckit_bookmark_others_in() {
     done
 }
 
-# Print the path to offer for a new jj workspace of a checkout:
+# Whether a path is the root of one of a checkout's jj workspaces.
+_cckit_bookmark_is_workspace_of() {
+  local root=$1 ws=${2:A} r
+  jj -R "$root" workspace list --ignore-working-copy -T 'self.root() ++ "\n"' 2>/dev/null |
+    while read -r r; do
+      [[ ${r:A} == "$ws" ]] && return 0
+    done
+  return 1
+}
+
+# Print the path to offer for a jj workspace of a checkout:
 # ~/<checkout>-<bookmark name as a slug>, or the id's first 8 characters when
-# the name has nothing usable (a Japanese name, say), and the id appended when
-# that path is taken.
+# the name has nothing usable (a Japanese name, say). When that path is taken
+# by something other than a workspace of this checkout, which would be reused,
+# the id is appended.
 _cckit_bookmark_workspace_path() {
   setopt local_options extended_glob
   local root=$1 name=$2 id=$3 slug ws
   slug=${(L)name}
   slug=${${${slug//[^a-z0-9]##/-}#-}%-}
   ws=$HOME/${root:t}-${slug:-${id[1,8]}}
-  [[ -e $ws ]] && ws+=-${id[1,8]}
+  [[ -e $ws ]] && ! _cckit_bookmark_is_workspace_of "$root" "$ws" && ws+=-${id[1,8]}
   print -r -- "$ws"
 }
 
@@ -320,7 +332,11 @@ cckit-bookmark-resume() {
     if [[ -n $ws ]]; then
       [[ $ws == "~" || $ws == "~/"* ]] && ws=$HOME${ws#\~}
       ws=${ws:a}
-      if ! out=$(jj -R "$root" workspace add "$ws" 2>&1); then
+      if _cckit_bookmark_is_workspace_of "$root" "$ws"; then
+        how="jj workspace of ${root/#$HOME/~}, already there"
+      elif out=$(jj -R "$root" workspace add "$ws" 2>&1); then
+        how="new jj workspace of ${root/#$HOME/~}"
+      else
         print -u2 "cckit-bookmark-resume: jj workspace add $ws failed:"
         print -ru2 -- "$out"
         return 1
@@ -328,7 +344,7 @@ cckit-bookmark-resume() {
       cckit session bookmark update "$id" --cwd "$ws" >/dev/null ||
         print -u2 "cckit-bookmark-resume: could not record $ws on the bookmark; resuming anyway"
       dir=$ws
-      print -r -- "  ${dim}dir${rst} ${dir/#$HOME/~} ${dim}(new jj workspace of ${root/#$HOME/~})${rst}"
+      print -r -- "  ${dim}dir${rst} ${dir/#$HOME/~} ${dim}($how)${rst}"
     fi
   fi
 
