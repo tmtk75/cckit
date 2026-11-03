@@ -78,6 +78,13 @@ enum Commands {
         command: Option<MonitorCommands>,
     },
 
+    /// Show how much of each AI tool's plan quota is used and left
+    #[command(visible_alias = "u")]
+    Usage {
+        #[arg(long, help = "Output as JSON")]
+        json: bool,
+    },
+
     /// Show ~/.claude.json contents in a readable format
     Config {
         /// Key path to inspect (e.g., "projects", "tipsHistory")
@@ -7571,6 +7578,12 @@ pub fn run() {
         }) => {
             permissions_command(filter, audit, clean, execute);
         }
+        Some(Commands::Usage { json }) => {
+            if let Err(e) = crate::usage::run_usage(json) {
+                eprintln!("{}: {}", "Error reading usage".red(), e);
+                std::process::exit(1);
+            }
+        }
         Some(Commands::Monitor { command }) => {
             // Bare `cckit monitor` is the listing, the only thing there is to do here.
             let MonitorCommands::Ls {
@@ -8351,6 +8364,10 @@ mod alias_tests {
         assert!(matches!(
             parse(&["cckit", "mk", "summary", "."]).command,
             Some(Commands::Marketplace { .. })
+        ));
+        assert!(matches!(
+            parse(&["cckit", "u", "--json"]).command,
+            Some(Commands::Usage { json: true })
         ));
     }
 

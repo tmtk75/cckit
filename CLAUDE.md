@@ -49,7 +49,7 @@ a dependency).
 **Subcommand aliases** are explicit `visible_alias` attributes, not clap's
 `infer_subcommands`: `s` is ambiguous between `session`, `skill` and `status`, so inference
 rejects the shortest form anyone actually wants to type. `ls` is `l` at every level;
-`session` `s`, `skill` `sk`, `mcp` `mc`, `monitor` `mon`, `agent` `a`, `marketplace` `mk`;
+`session` `s`, `skill` `sk`, `mcp` `mc`, `monitor` `mon`, `agent` `a`, `marketplace` `mk`, `usage` `u`;
 under `session` `s`/`r`/`b` for search/recent/bookmark, and under `bookmark` `s`/`l`/`i`/`t`/`u` (`u` is `update`).
 `bookmark ls --group-by` is `-g`, and its values take `p`/`t` aliases (`s b l -g t`);
 `--recent` is `-r` (`s b l -r`).
@@ -180,6 +180,23 @@ running monitor from disappearing just because `--days`, `--filter` or a gone di
 its launch. The gone-directory drop happens before the liveness check for exactly that reason.
 
 **Marketplace module** (`src/marketplace.rs`): Plugin marketplace inspection and validation (`marketplace summary`, `marketplace doctor`).
+
+**Usage module** (`src/usage.rs`): `cckit usage` answers "how much of each tool's plan quota
+is used and left", read fresh on every run (no cache and no timer, by decision for now).
+Claude comes from `claude -p /usage`, answered locally with no model call; its result is
+prose (`--json-schema` and arguments change nothing), so `parse_claude_line` matches
+`<name>: N% used · resets <text>` strictly and an answer with no such line is an error, not
+an empty list. Its reset wording has no year, so `parse_claude_reset` takes the first year
+that does not put it well in the past, and a wording it cannot read is printed as is rather
+than dropped. Hooks are disabled for that call so it never appears as a session.
+Antigravity comes from `agy -p /usage --output-format json`, also with no model call. Codex
+comes from the newest `rate_limits` record in the rollouts: the newest file is not enough,
+because only some rollouts carry a record and a resumed session gives an old file a new
+mtime, so `latest_codex_record` compares record timestamps and stops once a file's mtime
+predates the best one. The record only moves while Codex runs, so its age is printed, and a
+window whose reset has passed says so instead of implying the figure is current. Grok is
+pending: its account allowance is only in the TUI's `/usage` (`grok usage <id>` is per-session
+tokens and cost), so it is reported as unavailable.
 
 **Monitor module** (`src/monitor/`): Session tracking and UI components.
 

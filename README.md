@@ -15,6 +15,7 @@ cckit helps you manage and monitor your AI coding tool sessions:
 - **Session Search** (`session search`) - Search past Claude Code sessions by message text
 - **Session Bookmarks** (`session bookmark`) - Bookmark sessions with a name and tags so you can find them again later
 - **Multi-tool Support** - Works with Claude Code, OpenAI Codex, Antigravity (`agy`) and Grok via hooks
+- **Quota Usage** (`usage`) - See how much of each tool's plan quota is used and left
 - **Project Inspection** (`ls`) - View all Claude Code projects with their skills, agents, commands, plugins, and MCP servers at a glance
 - **Skill/MCP/Agent Management** (`skill`, `mcp`, `agent`) - List, copy, promote, validate, and remove skills, MCP servers, and agents across projects
 - **Permissions Audit** (`permissions`) - List, audit, and clean risky allow/deny rules across all projects
@@ -38,6 +39,7 @@ cargo install --path .
 ```bash
 cckit session      # Manage Claude Code sessions (opens the window app)
 cckit ls           # List Claude Code projects
+cckit usage        # Show how much of each AI tool's plan quota is used and left
 cckit skill        # Manage skills across projects (ls, copy, promote, validate, how-to-remove)
 cckit mcp          # Manage MCP servers across projects (ls, copy, how-to-remove)
 cckit agent        # Manage agents across projects (ls, how-to-remove)
@@ -64,7 +66,7 @@ cckit sk l                   # = cckit skill ls
 ```
 
 `ls` is `l` wherever a command lists things. `session` is `s`, `skill` is `sk`, `mcp` is
-`mc`, `monitor` is `mon`, `agent` is `a`, `marketplace` is `mk`. Under `session`: `l`, `s`
+`mc`, `monitor` is `mon`, `agent` is `a`, `marketplace` is `mk`, `usage` is `u`. Under `session`: `l`, `s`
 (search), `r` (recent), `b` (bookmark); under `bookmark`: `s` (set), `l`, `i` (id), `t`
 (tag). `bookmark ls --group-by tag` is `cckit s b l -g t` (`-g p` for path). `install`, `uninstall`, `hook`, `sync` and `focus` keep their full names on purpose,
 so a slip of the finger cannot rewrite a hook configuration.
@@ -655,6 +657,24 @@ cckit prune
 # Actually remove paths
 cckit prune --execute
 ```
+
+## usage Command
+
+Show how much of each AI tool's plan quota is used and left.
+
+```bash
+cckit usage          # Takes several seconds: it asks claude and agy live
+cckit usage --json   # One object per tool: tool, recorded_at, limits, error
+```
+
+| Tool | Source | Note |
+|------|--------|------|
+| Claude Code | `claude -p /usage` | No model call. Hooks are off, so it never appears as a session |
+| Antigravity | `agy -p /usage --output-format json` | No model call |
+| Codex | Newest `rate_limits` record in `~/.codex/sessions` | Only moves while Codex runs, so its age is shown (`recorded 26m ago`), and a window that has since reset says so |
+| Grok | Not available | Only the TUI's `/usage` shows it |
+
+A tool that cannot answer says why on its row instead of failing the whole command.
 
 ## status Command
 
