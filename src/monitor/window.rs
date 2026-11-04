@@ -119,10 +119,13 @@ fn apply_config() {
 
 fn open_config_file() {
     let path = config_path();
-    let _ = std::process::Command::new("open")
-        .arg("-t")
-        .arg(&path)
-        .spawn();
+    // Wait off the main thread: a dropped Child is never reaped and stays a zombie
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("open")
+            .arg("-t")
+            .arg(&path)
+            .status();
+    });
 }
 
 fn reload_config() {
