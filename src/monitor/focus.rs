@@ -1,4 +1,5 @@
-// Focus feature - uses Accessibility API for Ghostty tab focus on macOS
+// Focus feature - uses Accessibility API for Ghostty tab focus on macOS, and Ghostty's
+// AppleScript support where that API is refused
 
 use std::process::Command;
 
@@ -201,19 +202,51 @@ pub mod ax {
 }
 
 /// Focus a Ghostty tab by matching the project name in the tab title.
-/// Uses macOS Accessibility API to find and click the matching tab.
+/// Uses macOS Accessibility API to find and click the matching tab. A command run inside
+/// tmux has no Accessibility permission of its own, so a refusal falls back to AppleScript.
 #[cfg(target_os = "macos")]
 pub fn focus_ghostty_tab(project_name: &str) -> Result<bool, Box<dyn std::error::Error>> {
-    match ax::focus_ghostty_tab_by_title(project_name) {
-        Ok(found) => {
-            if found {
-                // Bring Ghostty to front
-                let _ = Command::new("open").arg("-a").arg("Ghostty").status();
-            }
-            Ok(found)
-        }
-        Err(e) => Err(e.into()),
+    let found = match ax::focus_ghostty_tab_by_title(project_name) {
+        Ok(found) => found,
+        Err(ax_error) => focus_ghostty_tab_by_applescript(project_name)
+            .map_err(|script_error| format!("{ax_error}; AppleScript: {script_error}"))?,
+    };
+    if found {
+        // Bring Ghostty to front
+        let _ = Command::new("open").arg("-a").arg("Ghostty").status();
     }
+    Ok(found)
+}
+
+/// Same bidirectional title match as the Accessibility path. Matching on `tty` would be
+/// exact, but Ghostty 1.4.0 documents that property and answers it with an error.
+#[cfg(target_os = "macos")]
+fn focus_ghostty_tab_by_applescript(target_title: &str) -> Result<bool, String> {
+    const SCRIPT: &str = r#"on run argv
+    set wanted to item 1 of argv
+    tell application "Ghostty"
+        repeat with w in windows
+            repeat with t in tabs of w
+                set tabName to name of t
+                if tabName is not "" and (tabName contains wanted or wanted contains tabName) then
+                    select tab t
+                    activate window w
+                    return "found"
+                end if
+            end repeat
+        end repeat
+    end tell
+    return ""
+end run"#;
+
+    let output = Command::new("osascript")
+        .args(["-e", SCRIPT, target_title])
+        .output()
+        .map_err(|e| format!("could not run osascript: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim() == "found")
 }
 
 /// Focus a Ghostty tab by TTY, using tmux session name as tab title.

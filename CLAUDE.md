@@ -209,7 +209,7 @@ tokens and cost), so it is reported as unavailable.
 | `window.rs` | macOS NSWindow session monitor app via objc2 (`run_app`) |
 | `window_hover.rs` | Hover popover hit-testing and transcript preview extraction |
 | `notification.rs` | macOS custom notification window via objc2 |
-| `focus.rs` | Terminal focus via AppleScript (iTerm2, Terminal.app, Ghostty) |
+| `focus.rs` | Ghostty tab focus via the Accessibility API, or AppleScript when that API is refused (a command inside tmux has no Accessibility permission) |
 | `theme.rs` | Agent type colors, status colors, context gauge, inactivity fade, animations |
 | `display.rs` | Shared display helpers (relative time, elapsed, session count formatting) |
 | `paths.rs` | Data directory path resolution |
