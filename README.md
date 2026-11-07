@@ -5,7 +5,7 @@
 
 If you run Claude Code across many projects, you've probably faced these issues. cckit helps you stay organized.
 
-Claude Code Kit - A toolkit for managing Claude Code and OpenAI Codex environments. Provides session monitoring, project inspection, and cleanup tools.
+Claude Code Kit - A toolkit for managing AI coding tool environments (Claude Code, OpenAI Codex, Antigravity and Grok). Provides session monitoring, project inspection, and cleanup tools.
 
 ## Overview
 
@@ -40,6 +40,7 @@ cargo install --path .
 cckit session      # Manage Claude Code sessions (opens the window app)
 cckit ls           # List Claude Code projects
 cckit usage        # Show how much of each AI tool's plan quota is used and left
+cckit monitor      # Inspect background Monitor tasks launched by past sessions
 cckit skill        # Manage skills across projects (ls, copy, promote, validate, how-to-remove)
 cckit mcp          # Manage MCP servers across projects (ls, copy, how-to-remove)
 cckit agent        # Manage agents across projects (ls, how-to-remove)
@@ -68,7 +69,7 @@ cckit sk l                   # = cckit skill ls
 `ls` is `l` wherever a command lists things. `session` is `s`, `skill` is `sk`, `mcp` is
 `mc`, `monitor` is `mon`, `agent` is `a`, `marketplace` is `mk`, `usage` is `u`. Under `session`: `l`, `s`
 (search), `r` (recent), `b` (bookmark); under `bookmark`: `s` (set), `l`, `i` (id), `t`
-(tag). `bookmark ls --group-by tag` is `cckit s b l -g t` (`-g p` for path). `install`, `uninstall`, `hook`, `sync` and `focus` keep their full names on purpose,
+(tag), `u` (update). `bookmark ls --group-by tag` is `cckit s b l -g t` (`-g p` for path). `install`, `uninstall`, `hook`, `sync` and `focus` keep their full names on purpose,
 so a slip of the finger cannot rewrite a hook configuration.
 
 ## session Command
@@ -761,7 +762,7 @@ CCKit can run as a standalone macOS app with a session window.
 
 ### Why?
 
-Keeping a monitor open in the terminal takes up screen space. The Mac App shows a dedicated window: just glance at it to check session status when needed.
+Checking on sessions should not take up a terminal. The Mac App shows a dedicated window: just glance at it to check session status when needed.
 
 Set it to launch at login and always stay aware of your Claude Code activity.
 

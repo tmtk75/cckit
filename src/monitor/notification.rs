@@ -29,7 +29,7 @@ pub enum Position {
     LeftBottom,
     CenterBottom,
     RightBottom,
-    /// Position below the menubar icon (reads position from shared file)
+    /// The top-right corner, where the menubar icon sat before it was removed
     Menubar,
 }
 

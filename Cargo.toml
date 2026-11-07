@@ -44,7 +44,7 @@ accessibility = "0.2"
 accessibility-sys = "0.2"
 core-foundation = "0.10"
 
-# macOS menubar & notification (objc2 bindings)
+# macOS window app & notification (objc2 bindings)
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSThread", "NSRunLoop", "NSDate", "NSTimer", "NSDictionary", "NSObject", "block2"] }
 objc2-app-kit = { version = "0.3", features = [

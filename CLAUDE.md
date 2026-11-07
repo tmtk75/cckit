@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-cckit (Claude Code Kit) is a Rust CLI toolkit for managing AI coding tool environments (Claude Code and OpenAI Codex). It provides session monitoring (a macOS window app), project inspection, and cleanup tools. macOS-specific features include the session window app and desktop notifications via native Objective-C bindings.
+cckit (Claude Code Kit) is a Rust CLI toolkit for managing AI coding tool environments (Claude Code, OpenAI Codex, Antigravity and Grok). It provides session monitoring (a macOS window app), project inspection, and cleanup tools. macOS-specific features include the session window app and desktop notifications via native Objective-C bindings.
 
 ## Build & Development Commands
 
