@@ -372,6 +372,8 @@ among several, a window named after the directory wins, then the most recently u
 When another live Claude Code session is already working in the same jj checkout, it offers
 to create a jj workspace instead (prefilled as `~/<repo>-<bookmark name>`; clear the line to
 resume in place), resumes there, and records the new directory with `bookmark update --cwd`.
+Pressing ctrl-o instead of enter in the picker makes the same offer even when nobody else is
+in the checkout; a session that is still running is not moved (quit it first).
 
 ## ls Command
 

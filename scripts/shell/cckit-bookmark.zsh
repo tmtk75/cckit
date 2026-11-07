@@ -8,6 +8,9 @@
 # Usage:
 #   cckit-bookmark-resume [QUERY]    QUERY pre-fills the fzf prompt
 #
+# In the picker, enter resumes the bookmark and ctrl-o resumes it in a new jj
+# workspace (see below).
+#
 # The session runs from the bookmark's recorded working directory. When that is
 # a worktree (a Claude Code `.claude/worktrees/<name>` checkout, or any git
 # linked worktree) the original checkout is used instead, because worktrees are
@@ -44,6 +47,12 @@
 # resume goes there too, and resumes in it. This holds for a Codex thread as
 # well, but the other sessions are found through Claude Code's registry only,
 # so a Codex TUI in the checkout does not count.
+#
+# ctrl-o makes the same offer whether or not the checkout is busy. Since moving
+# was asked for, a directory that is gone or not a jj checkout, or no jj,
+# is an error rather than a resume in place. A running session is not moved,
+# since that would start a second process on it: it says to quit it first and
+# is focused as above.
 #
 # Requires: cckit, fzf, jq. tmux for focusing a running session or going back
 # to the pane a session was bookmarked in. jj for the workspace offer.
@@ -254,25 +263,73 @@ _cckit_bookmark_launch_pane() {
 
 cckit-bookmark-resume() {
   local json line id rec name tags cwd dir agent live pid pane sess bold dim mag rst
-  local tpane tsess twin launch how keys root ws out others=()
+  local tpane tsess twin launch how keys root ws out key offer others=()
+  local help=$'enter   再開する。動いているセッションは起動せず、その pane に移る\nctrl-o  新しい jj workspace（~/<repo>-<名前>、編集できる）で再開し、その場所を記録する\n[tmux]  記録した tmux の pane で起動する（ctrl-o のときも）\n?       詳しいルール' rules
+  read -r -d '' rules <<'EOF'
+どのディレクトリで再開するか
+  worktree（.claude/worktrees/<name> や git の
+  linked worktree）なら元のチェックアウトで再開
+  する。jj の workspace はそのまま使う。
+
+すでに動いているとき
+  新しく起動せず、その pane に移る（移り方は下の
+  「画面が移るかどうか」）。tmux の外で動いている
+  ときは何もしない。
+
+動いていないとき、どこで起動するか（上から順に）
+  1. 記録した pane。同じ tmux セッションと window
+     に残っていて、シェルのプロンプトで待っている
+  2. その window の中で、同じディレクトリにいる
+     空いた pane
+  3. その tmux セッションに開く新しい window
+  4. 記録がない、または tmux セッションが消えて
+     いるとき、同じディレクトリにいる空いた pane
+  5. それ以外、または選ばれた pane がこの pane
+     のときは、ここ
+
+画面が移るかどうか
+  ここで起動するときは移らない。tmux の pane なら、
+  同じ tmux セッションの中からはその pane に切り
+  替わる。別のセッションなら、Ghostty でセッショ
+  ン名がタイトルに出ているタブを前に出す。その
+  セッションを表示している端末がない、またはタブ
+  が見つからないときは、場所を表示して止まる。こ
+  のとき、動いていなかったセッションはもうその
+  pane で起動している。
+
+新しい jj workspace
+  同じ jj チェックアウトで別の Claude Code セッ
+  ションが動いているとき、または ctrl-o で勧める。
+  Codex のセッションは数えない。
+
+Codex
+  id が ~/.codex/sessions にあるブックマークは
+  codex resume で再開する。
+EOF
   json=$(cckit session bookmark ls --json) || return
   # [tmux] marks a bookmark that knows its pane, so it is clear beforehand
   # which ones will go back there; same-width blanks keep the names aligned.
+  # The session id ends the row, and is read back from there.
   # The comment stays outside $(...): zsh re-parses that body when it runs,
   # and an interactive shell without interactive_comments would run a `#`
   # line there as a command, cutting the pipe.
   line=$(
     print -r -- "$json" |
       jq -r --arg home "$HOME" '.[] |
-        [ .session_id,
-          ((if .tmux then "[tmux]" else "      " end) + "  " +
+        [ ((if .tmux then "[tmux]" else "      " end) + "  " +
            (.name // "") + "  " + (.tags | map("#" + .) | join(" "))),
-          (.cwd | sub("^" + $home; "~")) ] | @tsv' |
-      fzf --delimiter=$'\t' --with-nth=2.. --tabstop=40 --no-sort \
-          --query="${1:-}" --prompt='bookmark> '
+          (.cwd | sub("^" + $home; "~")),
+          .session_id ] | @tsv' |
+      CCKIT_BOOKMARK_RULES=$rules fzf --delimiter=$'\t' --tabstop=40 --no-sort \
+          --query="${1:-}" --prompt='bookmark> ' --expect=ctrl-o \
+          --header="$help" --preview='printf "%s\n" "$CCKIT_BOOKMARK_RULES"' \
+          --preview-window=hidden,right,60 --bind='?:toggle-preview'
   ) || return
 
-  id=${line%%$'\t'*}
+  # --expect puts the key on the first line, empty for enter.
+  key=${line%%$'\n'*} line=${line#*$'\n'}
+  [[ $key == ctrl-o ]] && offer=1
+  id=${line##*$'\t'}
   # U+001F is not whitespace, so `read` keeps an empty name or tag field.
   rec=$(print -r -- "$json" | jq -r --arg id "$id" '.[] | select(.session_id == $id) |
     [ (.name // ""), (.tags | map("#" + .) | join(" ")), .cwd,
@@ -305,6 +362,8 @@ cckit-bookmark-resume() {
   fi
 
   if [[ -n $live ]]; then
+    [[ -n $offer ]] &&
+      print -u2 "cckit-bookmark-resume: running (pid $pid${pane:+, tmux pane $pane}); quit it before moving it to a new jj workspace"
     if [[ -z $pane ]]; then
       print -u2 "cckit-bookmark-resume: already running outside tmux (pid $pid); not starting another"
       return 1
@@ -317,14 +376,25 @@ cckit-bookmark-resume() {
 
   # Another agent already working in this jj checkout would share its working
   # copy with this one, so offer a workspace of its own. Only asked at a
-  # terminal: a script reading stdin resumes in place as before. `cd -q` keeps
-  # chpwd hooks from printing into $root.
-  if [[ -t 0 && -d $dir ]] && (( $+commands[jj] )) &&
+  # terminal, or on ctrl-o: a script reading stdin resumes in place as before.
+  # `cd -q` keeps chpwd hooks from printing into $root.
+  if [[ ( -t 0 || -n $offer ) && -d $dir ]] && (( $+commands[jj] )) &&
     root=$(cd -q "$dir" && jj workspace root --ignore-working-copy 2>/dev/null); then
     others=($(_cckit_bookmark_others_in "$root" "$id"))
+  elif [[ -n $offer ]]; then
+    if [[ ! -d $dir ]]; then
+      print -u2 "cckit-bookmark-resume: cannot make a jj workspace: directory is gone: $dir"
+    elif (( ! $+commands[jj] )); then
+      print -u2 "cckit-bookmark-resume: cannot make a jj workspace: jj is not installed"
+    else
+      print -u2 "cckit-bookmark-resume: cannot make a jj workspace: not a jj checkout: $dir"
+    fi
+    return 1
   fi
-  if (( $#others )); then
-    print -r -- "  ${dim}busy${rst} $#others other session(s) in ${root/#$HOME/~} ${dim}(pid ${others[*]})${rst}"
+  (( $#others )) && offer=1
+  if [[ -n $offer ]]; then
+    (( $#others )) &&
+      print -r -- "  ${dim}busy${rst} $#others other session(s) in ${root/#$HOME/~} ${dim}(pid ${others[*]})${rst}"
     print -r -- "  ${dim}new jj workspace to resume in (clear the line to resume here, ^C to stop):${rst}"
     ws=$(_cckit_bookmark_workspace_path "$root" "$name" "$id")
     ws="${ws/#$HOME/~}"
