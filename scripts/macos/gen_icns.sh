@@ -34,4 +34,7 @@ rm -f "$ICONSET/icon_64x64.png" "$ICONSET/icon_1024x1024.png"
 iconutil -c icns "$ICONSET" -o "$ICNS"
 rm -rf "$ICONSET"
 
-echo "Generated $ICNS"
+# The window app sets this one at runtime (`set_app_icon`), so it must track the SVG too
+rsvg-convert -w 512 -h 512 "$SVG" -o "$ROOT_DIR/assets/icon_512.png"
+
+echo "Generated $ICNS and assets/icon_512.png"

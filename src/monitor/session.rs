@@ -89,7 +89,7 @@ impl Session {
     /// Returns true if this session is a subagent.
     /// Detection: transcript_path contains "/subagents/" (definitive),
     /// subagent_name already extracted (confirmed),
-    /// or prompt_count == 0 with tool_count > 0 for Claude models only
+    /// or prompt_count == 0 with tool_count > 0 for Claude models or an unrecorded model
     /// (Codex may have prompt_count=0 due to different UserPromptSubmit behavior).
     pub fn is_subagent(&self) -> bool {
         if let Some(ref tp) = self.transcript_path

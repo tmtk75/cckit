@@ -67,6 +67,12 @@ skill_stale_exclude = [
   "slack-*",
   "github.com/acme/**"
 ]
+
+# MCP servers duplicated on purpose, hidden from duplicate warnings in `mcp ls` and
+# `tidy-up`. Every entry is a glob matched against the server name.
+mcp_dupes_exclude = [
+  "backlog"
+]
 ```
 
 ## prune Command

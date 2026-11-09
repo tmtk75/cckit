@@ -1558,8 +1558,6 @@ fn ps_field(pid: &str, field: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The live session running on `tty`, as `--current` means it: the newest one, skipping
-/// subagents, which share their parent's terminal but are not what the user is in.
 /// Set by Codex in the environment of every command it runs, `!cmd` included. Those run
 /// under its app-server daemon, which has no terminal, so this is the only way such a
 /// command can tell which session it belongs to.
@@ -1593,6 +1591,13 @@ pub fn resolve_current<'a>(
     current_session(store, tty).map_or(CurrentTarget::NotFound, CurrentTarget::Live)
 }
 
+/// The live session running on `tty`, as `--current` means it: the newest one, skipping
+/// subagents, which share their parent's terminal but are not what the user is in.
+///
+/// When every record on the terminal looks like a subagent, the newest is taken anyway.
+/// `is_subagent` is a guess from the counters (no prompt yet, some tools), and a main
+/// session whose record was dropped and recreated by a tool call matches it until the
+/// next prompt; refusing then fails `--current` for the session the user is typing in.
 pub fn current_session<'a>(
     store: &'a crate::monitor::session::SessionStore,
     tty: &str,
@@ -1602,12 +1607,11 @@ pub fn current_session<'a>(
     if tty == "unknown" {
         return None;
     }
-    store
-        .sessions
-        .values()
-        .filter(|s| s.tty == tty)
+    let on_tty = || store.sessions.values().filter(|s| s.tty == tty);
+    on_tty()
         .filter(|s| !s.is_subagent())
         .max_by_key(|s| s.updated_at)
+        .or_else(|| on_tty().max_by_key(|s| s.updated_at))
 }
 
 /// Every session id that still has a transcript under `projects_dir`. Read from the
@@ -2228,6 +2232,18 @@ mod current_tests {
             session("main", "/dev/ttys001", 0, 3, 2),
             session("subagent", "/dev/ttys001", 10, 5, 0),
         ]);
+        assert_eq!(
+            current_session(&store, "/dev/ttys001").map(|s| s.session_id.clone()),
+            Some("main".to_string())
+        );
+    }
+
+    #[test]
+    fn a_recreated_record_that_looks_like_a_subagent_is_still_found() {
+        // The record was dropped mid-session and recreated by a tool call, so it has
+        // tools but no prompt yet: the subagent heuristic matches, but nothing else
+        // is on this terminal.
+        let store = store(vec![session("main", "/dev/ttys001", 0, 1, 0)]);
         assert_eq!(
             current_session(&store, "/dev/ttys001").map(|s| s.session_id.clone()),
             Some("main".to_string())

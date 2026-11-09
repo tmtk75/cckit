@@ -50,17 +50,16 @@ Mirrors the existing `cckit prune` ergonomics:
 ## Definition of "stale"
 
 A server name is **stale for a project** when it is absent from that project's
-**live set**. The live set is the union of every place an MCP server can be really
-defined:
+**live set**. The live set is the project's `.mcp.json` `mcpServers` only.
 
-- User scope: `~/.claude.json` top-level `mcpServers`
-- Global: `~/.claude/.mcp.json` `mcpServers`
-- Installed plugin MCP definitions (`load_plugin_mcp_definitions`)
-- The project's `.mcp.json` `mcpServers`
-- The project's local scope: `~/.claude.json` `projects[path].mcpServers`
+`enabledMcpjsonServers` / `disabledMcpjsonServers` approve servers from `.mcp.json`
+and nothing else. A same-named server in user scope, global `~/.claude/.mcp.json`,
+local scope (`~/.claude.json` `projects[path].mcpServers`) or a plugin does not use
+the approval, so it does not keep the approval alive.
 
-A name present in any of these is a real server and is never pruned. Only names that
-appear *exclusively* in approval arrays or in an emptied `.mcp.json` are residue.
+Revised 2026-11-10: the live set was originally the union of all of those scopes. That
+kept an approval such as `zabbix` alive after it moved from `.mcp.json` to user scope,
+and `mcp ls` kept listing the project as a phantom `(local)` entry.
 
 ## Prune targets
 
@@ -75,10 +74,8 @@ appear *exclusively* in approval arrays or in an emptied `.mcp.json` are residue
 
 1. Enumerate projects from `~/.claude.json` `projects` keys (same source as
    `collect_all_mcp_servers`).
-2. Build the global part of the live set once (user scope ∪ global `.mcp.json` ∪
-   plugins).
-3. For each project, extend the live set with that project's `.mcp.json` names and
-   local-scope names, then detect stale entries (A/B) and empty `.mcp.json` (C).
+2. For each project, build the live set from that project's `.mcp.json` names.
+3. Detect stale entries (A/B) and empty `.mcp.json` (C).
 4. Collect dead project paths (D).
 5. **Dry-run:** print all findings grouped by category and exit.
 6. **`--execute`:**
@@ -146,14 +143,13 @@ Wire-up:
 
 Unit tests target `compute_mcp_prune_plan` (pure, fixture-driven):
 
-- **A:** an `enabledMcpjsonServers` name with no live definition is flagged; a name
-  present in `.mcp.json` / user / local / global / plugin is **not** flagged.
+- **A:** an `enabledMcpjsonServers` name absent from the project's `.mcp.json` is
+  flagged, even when user / local / global / plugin scope defines the same name; a
+  name present in `.mcp.json` is **not** flagged.
 - **B:** same for `disabledMcpjsonServers`.
 - **C:** `{"mcpServers": {}}` is flagged for deletion; a `.mcp.json` with a remaining
   server, or with other top-level keys, is not.
 - **D:** a non-existent project path is collected; an existing one is not.
-- **Live-set precedence:** a name defined only at user scope keeps every project's
-  approval entry intact (not stale).
 
 Follow TDD: write each test red first, then implement until green. `cargo test`,
 `cargo clippy -- -D warnings`, and `cargo fmt --check` must pass (CI gates).

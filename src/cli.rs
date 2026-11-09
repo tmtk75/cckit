@@ -636,6 +636,24 @@ enum McpCommands {
         dupes: bool,
     },
 
+    /// Show one MCP server's definitions, approvals, toggles and permissions
+    #[command(after_help = "\
+Examples:
+  cckit mcp show context7            Exact name
+  cckit mcp show zab                 Unique substring (lists candidates when ambiguous)
+  cckit mcp show aws-mcp --json      Machine-readable; env/header values stay masked
+  cckit mcp show aws-mcp --reveal    Print env and header values as written")]
+    Show {
+        /// MCP server name (exact, or a case-insensitive substring matching one name)
+        name: String,
+
+        #[arg(long, help = "Print as JSON")]
+        json: bool,
+
+        #[arg(long, help = "Print env and header values instead of masking them")]
+        reveal: bool,
+    },
+
     /// Remove MCP server definitions across scopes (project/user/global)
     Remove {
         #[arg(short, long, help = "Filter MCP servers by name pattern")]
@@ -725,6 +743,10 @@ struct ClamonConfig {
     /// Skill names (or globs) to hide from `skill stale`.
     #[serde(default)]
     skill_stale_exclude: Vec<String>,
+    /// MCP server names (or globs) whose duplicates are intentional; hidden from
+    /// duplicate warnings in `mcp ls` and `tidy-up`.
+    #[serde(default)]
+    mcp_dupes_exclude: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -2246,7 +2268,9 @@ fn mcp_ls_command(filter: Option<String>, scope: Option<String>, dupes: bool) {
         for entry in &all_entries {
             by_name.entry(entry.name.clone()).or_default().push(entry);
         }
-        by_name.retain(|_, locs| locs.len() > 1);
+        by_name.retain(|name, locs| {
+            locs.len() > 1 && !is_mcp_dupe_excluded(name, &cckit_config.mcp_dupes_exclude)
+        });
         if by_name.is_empty() {
             println!("{}", "No duplicate MCP servers found.".dimmed());
             return;
@@ -2391,14 +2415,14 @@ fn mcp_ls_command(filter: Option<String>, scope: Option<String>, dupes: bool) {
     for entry in &all_entries {
         by_name.entry(entry.name.clone()).or_default().push(entry);
     }
-    let duplicates: Vec<_> = by_name
+    let (duplicates, excluded): (Vec<_>, Vec<_>) = by_name
         .iter()
         .filter(|(_, locs)| {
             let scopes: std::collections::HashSet<&str> =
                 locs.iter().map(|e| e.scope.as_str()).collect();
             scopes.len() > 1
         })
-        .collect();
+        .partition(|(name, _)| !is_mcp_dupe_excluded(name, &cckit_config.mcp_dupes_exclude));
     if !duplicates.is_empty() {
         let header = format!("⚠ Duplicates ({}) ", duplicates.len());
         let pad_len = 50usize.saturating_sub(header.len());
@@ -2413,6 +2437,16 @@ fn mcp_ls_command(filter: Option<String>, scope: Option<String>, dupes: bool) {
             );
         }
         println!();
+    }
+    if !excluded.is_empty() {
+        println!(
+            "{}",
+            format!(
+                "{} duplicate(s) excluded by mcp_dupes_exclude config.",
+                excluded.len()
+            )
+            .dimmed()
+        );
     }
 }
 
@@ -4198,64 +4232,6 @@ fn parse_mcp_json(mcp_file: &Path) -> Vec<McpServerInfo> {
     servers
 }
 
-fn scan_local_mcp_servers(
-    project_dir: &Path,
-    mcp_json_names: &std::collections::HashSet<String>,
-) -> Vec<McpServerInfo> {
-    let settings_file = project_dir.join(".claude/settings.local.json");
-    if !settings_file.exists() {
-        return Vec::new();
-    }
-
-    let content = match fs::read_to_string(&settings_file) {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
-
-    let json: serde_json::Value = match serde_json::from_str(&content) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-
-    let mut server_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-
-    if let Some(enabled) = json.get("enabledMcpjsonServers").and_then(|v| v.as_array()) {
-        for entry in enabled {
-            if let Some(name) = entry.as_str()
-                && !mcp_json_names.contains(name)
-            {
-                server_names.insert(name.to_string());
-            }
-        }
-    }
-
-    // Load plugin MCP definitions for enrichment
-    let plugin_mcps = load_plugin_mcp_definitions();
-
-    let source = settings_file.to_string_lossy().to_string();
-
-    server_names
-        .into_iter()
-        .map(|name| {
-            if let Some(plugin_info) = plugin_mcps.get(&name) {
-                McpServerInfo {
-                    name,
-                    server_type: "local".to_string(),
-                    command: plugin_info.command.clone(),
-                    source: source.clone(),
-                }
-            } else {
-                McpServerInfo {
-                    name,
-                    server_type: "local".to_string(),
-                    command: None,
-                    source: source.clone(),
-                }
-            }
-        })
-        .collect()
-}
-
 fn installed_plugin_names() -> std::collections::HashSet<String> {
     let mut names = std::collections::HashSet::new();
     let home = match dirs::home_dir() {
@@ -4322,21 +4298,9 @@ fn load_plugin_mcp_definitions() -> std::collections::HashMap<String, McpServerI
 }
 
 fn scan_mcp_servers(project_dir: &Path) -> Vec<McpServerInfo> {
+    // enabledMcpjsonServers in settings.local.json only approves names from this
+    // .mcp.json; an approval with no definition here is residue, not a server.
     let mut servers = parse_mcp_json(&project_dir.join(".mcp.json"));
-
-    let mcp_json_names: std::collections::HashSet<String> =
-        servers.iter().map(|s| s.name.clone()).collect();
-
-    // Also scan local config MCP servers, excluding those already in .mcp.json
-    let local_servers = scan_local_mcp_servers(project_dir, &mcp_json_names);
-    let existing_names: std::collections::HashSet<String> =
-        servers.iter().map(|s| s.name.clone()).collect();
-    for server in local_servers {
-        if !existing_names.contains(&server.name) {
-            servers.push(server);
-        }
-    }
-
     servers.sort_by(|a, b| a.name.cmp(&b.name));
     servers
 }
@@ -4503,28 +4467,9 @@ impl McpPrunePlan {
     }
 }
 
-/// The set of server names that are "live" regardless of project: user scope,
-/// global `~/.claude/.mcp.json`, and installed plugins.
-fn build_global_live_set() -> std::collections::HashSet<String> {
-    let mut live = std::collections::HashSet::new();
-    if let Some(home) = dirs::home_dir() {
-        for s in parse_user_mcp_servers(&home.join(".claude.json")) {
-            live.insert(s.name);
-        }
-        for s in parse_mcp_json(&home.join(".claude/.mcp.json")) {
-            live.insert(s.name);
-        }
-    }
-    for name in load_plugin_mcp_definitions().keys() {
-        live.insert(name.clone());
-    }
-    live
-}
-
 /// Scan all projects in `~/.claude.json` and collect stale MCP residue.
 fn compute_mcp_prune_plan() -> McpPrunePlan {
     let mut plan = McpPrunePlan::default();
-    let global = build_global_live_set();
 
     let config = match load_claude_config() {
         Ok(c) => c,
@@ -4545,7 +4490,7 @@ fn compute_mcp_prune_plan() -> McpPrunePlan {
         .collect();
     plan.dead_paths = filter_dead_paths(&paths, |p| Path::new(p).exists());
 
-    for (path, project_val) in &projects {
+    for path in projects.keys() {
         let project_dir = Path::new(path);
         if !project_dir.exists() {
             continue;
@@ -4554,17 +4499,14 @@ fn compute_mcp_prune_plan() -> McpPrunePlan {
             continue;
         }
 
-        // Per-project live set = global + local scope (.claude.json projects[path])
-        //                        + project .mcp.json
-        let mut live = global.clone();
-        if let Some(local) = project_val.get("mcpServers").and_then(|v| v.as_object()) {
-            for name in local.keys() {
-                live.insert(name.clone());
-            }
-        }
-        for s in parse_mcp_json(&project_dir.join(".mcp.json")) {
-            live.insert(s.name);
-        }
+        // Live set = project .mcp.json only. Approvals apply to .mcp.json servers, so
+        // a same-named server in user/global/local scope or a plugin does not keep an
+        // approval alive.
+        let live: std::collections::HashSet<String> =
+            parse_mcp_json(&project_dir.join(".mcp.json"))
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
 
         // C: empty .mcp.json
         let mcp_file = project_dir.join(".mcp.json");
@@ -4794,7 +4736,6 @@ struct McpRemoveTarget {
     name: String,
     server_type: String,
     /// Display label, e.g. "project:~/foo" or "user".
-    #[allow(dead_code)]
     scope_label: String,
     /// One of: "global", "user", "project", "plugin".
     scope_class: String,
@@ -4889,6 +4830,461 @@ fn collect_mcp_remove_targets() -> Vec<McpRemoveTarget> {
     }
 
     targets
+}
+
+/// One place an MCP server is defined, as `mcp show` reports it.
+#[derive(Debug, serde::Serialize)]
+struct McpShowDefinition {
+    /// "global", "user", "local:<project>", "project:<project>" or "plugin:<name>".
+    scope: String,
+    file: String,
+    /// Approval of a project `.mcp.json` server; None for every other scope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval: Option<String>,
+    /// The server object as written, env/header values masked unless revealed.
+    config: serde_json::Value,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct McpShowPermission {
+    list: String,
+    rule: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct McpShowReport {
+    name: String,
+    definitions: Vec<McpShowDefinition>,
+    /// Projects where the `/mcp` toggle turned the server off (`disabledMcpServers`).
+    disabled_in: Vec<String>,
+    /// Projects where the `/mcp` toggle turned the server on (`enabledMcpServers`).
+    enabled_in: Vec<String>,
+    /// Rules in `~/.claude/settings.json` `permissions` naming this server's tools.
+    permissions: Vec<McpShowPermission>,
+}
+
+/// Resolve the `mcp show` argument against known server names: an exact name wins,
+/// otherwise a case-insensitive substring that matches exactly one name. `Err` carries
+/// the candidates (empty when nothing matched).
+fn resolve_mcp_name(
+    names: &std::collections::BTreeSet<String>,
+    query: &str,
+) -> Result<String, Vec<String>> {
+    if names.contains(query) {
+        return Ok(query.to_string());
+    }
+    let q = query.to_lowercase();
+    let hits: Vec<String> = names
+        .iter()
+        .filter(|n| n.to_lowercase().contains(&q))
+        .cloned()
+        .collect();
+    match hits.len() {
+        1 => Ok(hits.into_iter().next().unwrap()),
+        _ => Err(hits),
+    }
+}
+
+/// The server object for `name` in a `.mcp.json`-shaped file: under `mcpServers`, or at
+/// the top level for the plugin format (the same rule `parse_mcp_json` reads by).
+fn mcp_server_config(json: &serde_json::Value, name: &str) -> Option<serde_json::Value> {
+    json.get("mcpServers")
+        .and_then(|v| v.as_object())
+        .or_else(|| json.as_object())
+        .and_then(|m| m.get(name))
+        .cloned()
+}
+
+/// Replace `env` and `headers` values with `***`. A value that is only a `${VAR}`
+/// reference is kept: it names where the secret lives and holds none itself.
+fn mask_mcp_config(config: &serde_json::Value, reveal: bool) -> serde_json::Value {
+    let mut config = config.clone();
+    if reveal {
+        return config;
+    }
+    for key in ["env", "headers"] {
+        if let Some(map) = config.get_mut(key).and_then(|v| v.as_object_mut()) {
+            for value in map.values_mut() {
+                let is_reference = value
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("${") && s.ends_with('}'));
+                if !is_reference {
+                    *value = serde_json::Value::String("***".to_string());
+                }
+            }
+        }
+    }
+    config
+}
+
+/// Whether a project `.mcp.json` server is approved, from the project's
+/// `settings.local.json` / `settings.json` and the user settings. A rejection wins
+/// over an approval, and a named approval over `enableAllProjectMcpServers`.
+fn mcpjson_approval(settings: &[&serde_json::Value], name: &str) -> String {
+    let listed = |key: &str| {
+        settings.iter().any(|s| {
+            s.get(key)
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(name)))
+        })
+    };
+    if listed("disabledMcpjsonServers") {
+        "rejected".to_string()
+    } else if listed("enabledMcpjsonServers") {
+        "approved".to_string()
+    } else if settings.iter().any(|s| {
+        s.get("enableAllProjectMcpServers")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }) {
+        "approved (enableAllProjectMcpServers)".to_string()
+    } else {
+        "pending".to_string()
+    }
+}
+
+/// Tool-name prefix Claude Code gives a server's tools: `mcp__<name>` or
+/// `mcp__plugin_<plugin>_<name>`, with characters outside `[A-Za-z0-9_-]` turned into `_`.
+fn mcp_tool_prefix(name: &str, plugin: Option<&str>) -> String {
+    let raw = match plugin {
+        Some(p) => format!("plugin_{}_{}", p, name),
+        None => name.to_string(),
+    };
+    let normalized: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("mcp__{}", normalized)
+}
+
+/// Permission rules (`allow` / `ask` / `deny`) that name a tool under one of `prefixes`.
+fn mcp_permission_rules(
+    settings: &serde_json::Value,
+    prefixes: &[String],
+) -> Vec<McpShowPermission> {
+    let mut rules = Vec::new();
+    for list in ["allow", "ask", "deny"] {
+        let entries = settings
+            .get("permissions")
+            .and_then(|p| p.get(list))
+            .and_then(|v| v.as_array());
+        for rule in entries.into_iter().flatten().filter_map(|v| v.as_str()) {
+            if prefixes
+                .iter()
+                .any(|p| rule == p || rule.starts_with(&format!("{}__", p)))
+            {
+                rules.push(McpShowPermission {
+                    list: list.to_string(),
+                    rule: rule.to_string(),
+                });
+            }
+        }
+    }
+    rules
+}
+
+fn read_json_file(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+/// Gather everything `mcp show` reports about `query`, or the candidate names when it
+/// does not resolve to exactly one server.
+fn build_mcp_show_report(query: &str, reveal: bool) -> Result<McpShowReport, Vec<String>> {
+    let home = dirs::home_dir().expect("Could not find home directory");
+    let cckit_config = load_cckit_config();
+    let claude_json = read_json_file(&home.join(".claude.json"));
+    let user_settings = read_json_file(&home.join(".claude/settings.json"));
+
+    // Projects Claude Code knows about that still exist and are not disabled in cckit.
+    let projects: Vec<(&String, &serde_json::Value)> = claude_json
+        .as_ref()
+        .and_then(|j| j.get("projects"))
+        .and_then(|v| v.as_object())
+        .map(|m| {
+            m.iter()
+                .filter(|(path, _)| {
+                    Path::new(path.as_str()).exists()
+                        && !is_path_disabled(path, &cckit_config.disable_paths)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let targets = collect_mcp_remove_targets();
+    let mut names: std::collections::BTreeSet<String> =
+        targets.iter().map(|t| t.name.clone()).collect();
+    // Local scope (`claude mcp add -s local`): ~/.claude.json projects[path].mcpServers.
+    for (_, project) in &projects {
+        if let Some(local) = project.get("mcpServers").and_then(|v| v.as_object()) {
+            names.extend(local.keys().cloned());
+        }
+    }
+    let name = resolve_mcp_name(&names, query)?;
+
+    let plugin_defs = load_plugin_mcp_definitions();
+    let mut definitions = Vec::new();
+    // Keys `/mcp` records toggles under, and tool-name prefixes permissions are written with.
+    let mut toggle_keys: Vec<String> = Vec::new();
+    let mut prefixes: Vec<String> = Vec::new();
+
+    for t in targets.iter().filter(|t| t.name == name) {
+        let file = match (&t.file, &t.plugin) {
+            (Some(f), _) => f.clone(),
+            (None, Some(_)) => match plugin_defs.get(&name) {
+                Some(info) => std::path::PathBuf::from(&info.source),
+                None => continue,
+            },
+            (None, None) => continue,
+        };
+        let config = read_json_file(&file)
+            .and_then(|j| mcp_server_config(&j, &name))
+            .unwrap_or(serde_json::Value::Null);
+        let approval = (t.scope_class == "project").then(|| {
+            let dir = file.parent().unwrap_or(Path::new("/"));
+            let project_settings: Vec<serde_json::Value> = [
+                dir.join(".claude/settings.local.json"),
+                dir.join(".claude/settings.json"),
+            ]
+            .iter()
+            .filter_map(|p| read_json_file(p))
+            .collect();
+            let mut settings: Vec<&serde_json::Value> = project_settings.iter().collect();
+            settings.extend(user_settings.as_ref());
+            mcpjson_approval(&settings, &name)
+        });
+        let (toggle_key, prefix) = match &t.plugin {
+            Some(p) => (
+                format!("plugin:{}:{}", p, name),
+                mcp_tool_prefix(&name, Some(p)),
+            ),
+            None => (name.clone(), mcp_tool_prefix(&name, None)),
+        };
+        toggle_keys.push(toggle_key);
+        prefixes.push(prefix);
+        definitions.push(McpShowDefinition {
+            scope: t.scope_label.clone(),
+            file: file.to_string_lossy().to_string(),
+            approval,
+            config: mask_mcp_config(&config, reveal),
+        });
+    }
+
+    for (path, project) in &projects {
+        if let Some(config) = project.get("mcpServers").and_then(|m| m.get(&name)) {
+            toggle_keys.push(name.clone());
+            prefixes.push(mcp_tool_prefix(&name, None));
+            definitions.push(McpShowDefinition {
+                scope: format!("local:{}", shorten_path(path)),
+                file: home.join(".claude.json").to_string_lossy().to_string(),
+                approval: None,
+                config: mask_mcp_config(config, reveal),
+            });
+        }
+    }
+    toggle_keys.sort();
+    toggle_keys.dedup();
+    prefixes.sort();
+    prefixes.dedup();
+
+    let toggled_in = |key: &str| -> Vec<String> {
+        let mut paths: Vec<String> = projects
+            .iter()
+            .filter(|(_, project)| {
+                project
+                    .get(key)
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str())
+                            .any(|s| toggle_keys.iter().any(|k| k == s))
+                    })
+            })
+            .map(|(path, _)| path.to_string())
+            .collect();
+        paths.sort();
+        paths
+    };
+
+    Ok(McpShowReport {
+        disabled_in: toggled_in("disabledMcpServers"),
+        enabled_in: toggled_in("enabledMcpServers"),
+        permissions: user_settings
+            .as_ref()
+            .map(|s| mcp_permission_rules(s, &prefixes))
+            .unwrap_or_default(),
+        name,
+        definitions,
+    })
+}
+
+/// Render a server object as aligned `key  value` lines, folding `args` into `command`.
+fn mcp_config_lines(config: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(obj) = config.as_object() else {
+        return vec![("config".to_string(), config.to_string())];
+    };
+    let join_args = |v: &serde_json::Value| -> String {
+        v.as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|a| match a.as_str() {
+                        Some(s) if s.is_empty() || s.contains(char::is_whitespace) => {
+                            format!("'{}'", s)
+                        }
+                        Some(s) => s.to_string(),
+                        None => a.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_else(|| v.to_string())
+    };
+    let mut lines = Vec::new();
+    for (key, value) in obj {
+        if key == "args" && obj.contains_key("command") {
+            continue;
+        }
+        match value {
+            serde_json::Value::String(s) if key == "command" => {
+                let line = match obj.get("args") {
+                    Some(args) => format!("{} {}", s, join_args(args)).trim_end().to_string(),
+                    None => s.clone(),
+                };
+                lines.push((key.clone(), line));
+            }
+            serde_json::Value::String(s) => lines.push((key.clone(), s.clone())),
+            serde_json::Value::Array(_) => lines.push((key.clone(), join_args(value))),
+            serde_json::Value::Object(map) if map.is_empty() => {
+                lines.push((key.clone(), "{}".to_string()))
+            }
+            serde_json::Value::Object(map) => {
+                for (i, (k, v)) in map.iter().enumerate() {
+                    let v = v
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string());
+                    let label = if i == 0 { key.clone() } else { String::new() };
+                    lines.push((label, format!("{}={}", k, v)));
+                }
+            }
+            other => lines.push((key.clone(), other.to_string())),
+        }
+    }
+    lines
+}
+
+fn mcp_show_command(query: &str, json: bool, reveal: bool) {
+    let report = match build_mcp_show_report(query, reveal) {
+        Ok(r) => r,
+        Err(candidates) if candidates.is_empty() => {
+            eprintln!("{} \"{}\"", "No MCP server matches".red(), query);
+            std::process::exit(1);
+        }
+        Err(candidates) => {
+            eprintln!(
+                "\"{}\" matches {} MCP servers; give one of:",
+                query,
+                candidates.len()
+            );
+            for c in &candidates {
+                eprintln!("  {}", c.bright_cyan());
+            }
+            std::process::exit(1);
+        }
+    };
+
+    if json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{}", s),
+            Err(e) => {
+                eprintln!("{}: {}", "Serialize failed".red(), e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    println!(
+        "{}  {}\n",
+        report.name.bright_cyan().bold(),
+        format!("{} definition(s)", report.definitions.len()).dimmed()
+    );
+    for def in &report.definitions {
+        let header = format!("── {} ", def.scope);
+        let pad_len = 50usize.saturating_sub(header.chars().count());
+        println!("{}{}", header.bold(), "─".repeat(pad_len));
+        let mut lines = vec![("file".to_string(), shorten_path(&def.file))];
+        if let Some(approval) = &def.approval {
+            lines.push(("approval".to_string(), approval.clone()));
+        }
+        lines.extend(mcp_config_lines(&def.config));
+        let width = lines.iter().map(|(k, _)| k.len()).max().unwrap_or(4);
+        for (key, value) in &lines {
+            let value = match key.as_str() {
+                "approval" if value == "pending" || value == "rejected" => {
+                    value.yellow().to_string()
+                }
+                "approval" => value.green().to_string(),
+                "file" => value.dimmed().to_string(),
+                _ => value.clone(),
+            };
+            println!("  {:<width$}  {}", key.dimmed(), value, width = width);
+        }
+        println!();
+    }
+
+    let header = "── status ";
+    println!(
+        "{}{}",
+        header.bold(),
+        "─".repeat(50usize.saturating_sub(header.chars().count()))
+    );
+    let mut any = false;
+    for (label, paths) in [
+        ("/mcp disabled in", &report.disabled_in),
+        ("/mcp enabled in", &report.enabled_in),
+    ] {
+        for (i, path) in paths.iter().enumerate() {
+            let label = if i == 0 { label } else { "" };
+            println!("  {:<16}  {}", label.dimmed(), shorten_path(path));
+            any = true;
+        }
+    }
+    for (i, p) in report.permissions.iter().enumerate() {
+        let label = if i == 0 { "permissions" } else { "" };
+        let list = match p.list.as_str() {
+            "deny" => p.list.red().to_string(),
+            "ask" => p.list.yellow().to_string(),
+            _ => p.list.green().to_string(),
+        };
+        println!("  {:<16}  {:<5}  {}", label.dimmed(), list, p.rule);
+        any = true;
+    }
+    if !any {
+        println!(
+            "  {}",
+            "no /mcp toggles or permission rules in ~/.claude/settings.json".dimmed()
+        );
+    }
+    if !reveal
+        && report.definitions.iter().any(|d| {
+            ["env", "headers"].iter().any(|k| {
+                d.config
+                    .get(k)
+                    .is_some_and(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+            })
+        })
+    {
+        println!(
+            "\n{}",
+            "env/header values are masked; --reveal prints them.".dimmed()
+        );
+    }
 }
 
 fn mcp_remove_command(
@@ -5469,6 +5865,18 @@ fn is_skill_excluded(dir: &Path, keys: &[String], patterns: &[String]) -> bool {
         };
         glob::Pattern::new(&anchored)
             .map(|p| p.matches(&path))
+            .unwrap_or(false)
+    })
+}
+
+/// Whether an MCP server is excluded by the `mcp_dupes_exclude` config patterns.
+///
+/// Every pattern is a glob matched against the server name. A glob with no wildcards
+/// matches exactly.
+fn is_mcp_dupe_excluded(name: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|pattern| {
+        glob::Pattern::new(pattern)
+            .map(|p| p.matches(name))
             .unwrap_or(false)
     })
 }
@@ -6673,7 +7081,13 @@ fn tidy_up_command(skills_only: bool, mcp_only: bool, budget_only: bool) {
                 }
             }
 
-            let dupes: Vec<_> = by_name.iter().filter(|(_, locs)| locs.len() >= 3).collect();
+            let mcp_dupes_exclude = load_cckit_config().mcp_dupes_exclude;
+            let dupes: Vec<_> = by_name
+                .iter()
+                .filter(|(name, locs)| {
+                    locs.len() >= 3 && !is_mcp_dupe_excluded(name, &mcp_dupes_exclude)
+                })
+                .collect();
             if dupes.is_empty() {
                 println!("  {} No widely duplicated MCP servers", "✓".green());
             } else {
@@ -7517,6 +7931,9 @@ pub fn run() {
             } => {
                 mcp_ls_command(filter, scope, dupes);
             }
+            McpCommands::Show { name, json, reveal } => {
+                mcp_show_command(&name, json, reveal);
+            }
             McpCommands::Remove {
                 filter,
                 scope,
@@ -8058,13 +8475,10 @@ name: agent-name
     #[test]
     fn test_stale_names() {
         use std::collections::HashSet;
-        let live: HashSet<String> = ["alive".to_string(), "userscope".to_string()]
-            .into_iter()
-            .collect();
+        let live: HashSet<String> = ["alive".to_string()].into_iter().collect();
         let approvals = vec![
-            "alive".to_string(),     // in live set -> kept
-            "ghost".to_string(),     // not in live set -> stale
-            "userscope".to_string(), // live via another scope -> kept
+            "alive".to_string(), // in live set -> kept
+            "ghost".to_string(), // not in live set -> stale
         ];
         let stale = stale_names(&approvals, &live);
         assert_eq!(stale, vec!["ghost".to_string()]);
@@ -8148,6 +8562,127 @@ name: agent-name
         // 10 days ago -> active
         let recent = Utc.with_ymd_and_hms(2026, 4, 21, 0, 0, 0).unwrap();
         assert_eq!(firing_status(Some(recent), now, 90), "active");
+    }
+
+    #[test]
+    fn test_is_mcp_dupe_excluded() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        // no patterns -> nothing excluded
+        assert!(!is_mcp_dupe_excluded("backlog", &[]));
+        // exact name
+        assert!(is_mcp_dupe_excluded("backlog", &v(&["backlog"])));
+        // wildcard-free pattern does not match a longer name
+        assert!(!is_mcp_dupe_excluded("backlog-dev", &v(&["backlog"])));
+        // glob
+        assert!(is_mcp_dupe_excluded("dev-zabbix", &v(&["*zabbix"])));
+    }
+
+    #[test]
+    fn test_resolve_mcp_name() {
+        let names: std::collections::BTreeSet<String> = ["zabbix", "dev-zabbix", "context7"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        // an exact name wins even when it is also a substring of another
+        assert_eq!(resolve_mcp_name(&names, "zabbix"), Ok("zabbix".to_string()));
+        // a unique case-insensitive substring resolves
+        assert_eq!(
+            resolve_mcp_name(&names, "CONTEXT"),
+            Ok("context7".to_string())
+        );
+        // several matches are returned as candidates, never narrowed
+        assert_eq!(
+            resolve_mcp_name(&names, "zab"),
+            Err(vec!["dev-zabbix".to_string(), "zabbix".to_string()])
+        );
+        assert_eq!(resolve_mcp_name(&names, "nope"), Err(vec![]));
+    }
+
+    #[test]
+    fn test_mask_mcp_config() {
+        let config = serde_json::json!({
+            "command": "uvx",
+            "env": {"TOKEN": "secret", "REGION": "${AWS_REGION}"},
+            "headers": {"Authorization": "Bearer abc"},
+        });
+        let masked = mask_mcp_config(&config, false);
+        assert_eq!(masked["env"]["TOKEN"], "***");
+        // a bare ${VAR} reference carries no secret and stays readable
+        assert_eq!(masked["env"]["REGION"], "${AWS_REGION}");
+        assert_eq!(masked["headers"]["Authorization"], "***");
+        assert_eq!(masked["command"], "uvx");
+        assert_eq!(mask_mcp_config(&config, true), config);
+    }
+
+    #[test]
+    fn test_mcpjson_approval() {
+        let local = serde_json::json!({
+            "enabledMcpjsonServers": ["a", "both"],
+            "disabledMcpjsonServers": ["b", "both"],
+        });
+        let user = serde_json::json!({"enableAllProjectMcpServers": true});
+
+        assert_eq!(mcpjson_approval(&[&local], "a"), "approved");
+        assert_eq!(mcpjson_approval(&[&local], "b"), "rejected");
+        // a rejection wins over an approval of the same name
+        assert_eq!(mcpjson_approval(&[&local], "both"), "rejected");
+        assert_eq!(mcpjson_approval(&[&local], "c"), "pending");
+        assert_eq!(
+            mcpjson_approval(&[&local, &user], "c"),
+            "approved (enableAllProjectMcpServers)"
+        );
+        // enable-all does not override an explicit rejection
+        assert_eq!(mcpjson_approval(&[&local, &user], "b"), "rejected");
+    }
+
+    #[test]
+    fn test_mcp_tool_prefix_and_permission_rules() {
+        assert_eq!(mcp_tool_prefix("aws-mcp", None), "mcp__aws-mcp");
+        assert_eq!(
+            mcp_tool_prefix("slack", Some("slack")),
+            "mcp__plugin_slack_slack"
+        );
+        assert_eq!(mcp_tool_prefix("claude.ai FMP", None), "mcp__claude_ai_FMP");
+
+        let settings = serde_json::json!({"permissions": {
+            "allow": ["mcp__aws-mcp__search", "mcp__aws-mcp-dev__search", "mcp__aws-mcp"],
+            "deny": ["mcp__aws-mcp__delete", "Bash(rm:*)"],
+        }});
+        let rules = mcp_permission_rules(&settings, &["mcp__aws-mcp".to_string()]);
+        let got: Vec<(&str, &str)> = rules
+            .iter()
+            .map(|r| (r.list.as_str(), r.rule.as_str()))
+            .collect();
+        // a server whose name only shares a prefix (aws-mcp-dev) is not swept in
+        assert_eq!(
+            got,
+            vec![
+                ("allow", "mcp__aws-mcp__search"),
+                ("allow", "mcp__aws-mcp"),
+                ("deny", "mcp__aws-mcp__delete"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_mcp_config_lines() {
+        let config = serde_json::json!({
+            "type": "stdio",
+            "command": "npx",
+            "args": ["-y", "pkg", "a b"],
+            "env": {"A": "1", "B": "2"},
+        });
+        assert_eq!(
+            mcp_config_lines(&config),
+            vec![
+                ("type".to_string(), "stdio".to_string()),
+                ("command".to_string(), "npx -y pkg 'a b'".to_string()),
+                ("env".to_string(), "A=1".to_string()),
+                (String::new(), "B=2".to_string()),
+            ]
+        );
     }
 
     #[test]

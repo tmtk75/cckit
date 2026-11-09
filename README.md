@@ -471,11 +471,14 @@ cckit mcp ls
 # Filter by name
 cckit mcp ls -f notion
 
+# Show one server in detail: every definition (global/user/local/project/plugin) with its
+# full config, the .mcp.json approval per project, /mcp toggles and permission rules.
+# env/header values are masked unless --reveal; --json for a machine-readable object.
+cckit mcp show aws-mcp
+cckit mcp show zab          # unique substring; lists candidates when ambiguous
+
 # Copy an MCP server config from another project
 cckit mcp copy --from ~/other-project -n my-server
-
-# Show how to remove/uninstall each MCP server
-cckit mcp how-to-remove
 ```
 
 ## agent Command
@@ -753,6 +756,13 @@ skill_stale_exclude = [
     "isms-monthly-audit",
     "slack-*",
     "github.com/acme/**",
+]
+
+# MCP servers you duplicate on purpose (e.g. one per project), hidden from the
+# duplicate warnings in `cckit mcp ls` and `cckit tidy-up`. Every entry is a glob
+# matched against the server name; a glob with no wildcards matches exactly.
+mcp_dupes_exclude = [
+    "backlog",
 ]
 ```
 
