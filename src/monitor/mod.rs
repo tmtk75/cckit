@@ -6,6 +6,7 @@ pub mod notification;
 pub mod paths;
 pub mod session;
 pub mod setup;
+pub mod snapshot;
 pub mod storage;
 pub mod theme;
 #[cfg(target_os = "macos")]

@@ -204,6 +204,7 @@ tokens and cost), so it is reported as unavailable.
 |------|------|
 | `session.rs` | `Session`, `SessionStatus`, `SessionStore` data models |
 | `storage.rs` | File-based storage with `fs2` file locking, atomic writes (tmp + rename) |
+| `snapshot.rs` | `session snapshot` / `session restore`: record which session runs in which tmux pane and which Ghostty tab shows which tmux session, and put both back after a reboot |
 | `hook.rs` | Hook event handler for Claude Code, Codex, Antigravity and Grok (reads stdin JSON) |
 | `setup.rs` | Install/uninstall hooks in `~/.claude/settings.json`, `~/.codex/hooks.json` or `~/.gemini/config/hooks.json` |
 | `window.rs` | macOS NSWindow session monitor app via objc2 (`run_app`) |
@@ -262,6 +263,27 @@ not read by the CLI.
 **Subagent detection** (`Session::is_subagent`): a session is a subagent when its transcript path contains `/subagents/` or a subagent name has already been extracted. Failing both, the counters decide: `prompt_count == 0 && tool_count > 0` counts as a subagent when the model is a Claude model or not yet recorded. Non-Claude models (Codex) are excluded from this heuristic. Agent names are extracted from the transcript's `agentName` field. The counter heuristic also matches a main session whose record was dropped and recreated by a tool call, until its next prompt, so `bookmark --current` (`current_session`) skips subagents only when something else is on the terminal and otherwise takes the newest record there.
 
 **Stale session cleanup**: `load_sessions()` in window.rs calls `sync_sessions()` to remove sessions whose TTY is gone or process has exited. For `tty=unknown` sessions (Codex Desktop), PID liveness is checked via `kill -0`.
+
+**Reboot restore** (`session snapshot` / `session restore`): tmux-resurrect rebuilds sessions,
+windows, panes and directories but not which AI session each pane ran (a plain `claude` leaves
+no id in its save file), and Ghostty's `window-save-state` brings tabs back as bare shells.
+`snapshot` is meant for resurrect's `@resurrect-hook-post-save-all`, so both describe the same
+moment. Per terminal it takes the newest live record from `sessions.json` (a main session over
+a subagent, else the newest, as `--current` does) and places it by tmux session, window index
+and pane index, since pane ids are renumbered by a new server. Only Claude Code and Codex are
+recorded (`transcript_path` under `.claude/` or `.codex/`); grok and agy have no resume by id
+to type. Tabs are recorded by name override, tied to a session by the tab's foreground pid
+being a `tmux list-clients` client pid; a tab without an override, or sharing its name, is not
+recorded. Ghostty's `tty` property errors in 1.4.0, hence the pid. Snapshots go to
+`<data_dir>/tmux-snapshots/<timestamp>.json`, the newest 20 kept, and an empty one is not
+written so a save right after the reboot does not bury the one worth restoring.
+`restore` is dry-run unless `--execute` and prints one line per tab and pane with the decision.
+It types `tmux attach -t '=<session>'` into a restored tab (never opens one) and
+`cd <cwd> && claude --resume <id>` (or `codex resume <id>`) into a pane, `--interval` seconds
+apart, only where the foreground is a shell. A window is found by index and name, then by name
+alone (it moved), then by index alone (auto-renamed). A session whose record was updated after
+the snapshot and is not stale counts as already running and is skipped. `restore` has no short
+alias on purpose, like `install`/`uninstall`.
 
 ## Key Conventions
 

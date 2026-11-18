@@ -33,7 +33,9 @@
 # it and the pane is focused as above. Pane ids are renumbered when the tmux
 # server restarts, so when the pane no longer matches, an idle pane in the
 # recorded window and the session's directory is used (the window survives a
-# tmux-resurrect restore), then a new window in that tmux session. A bookmark
+# tmux-resurrect restore), then one elsewhere in that tmux session (the window
+# may have moved since the bookmark was written), then a new window in that
+# tmux session. A bookmark
 # with no recorded pane, or whose tmux session is gone, uses an idle pane in
 # the session's directory. Otherwise, or when the pane is the one this runs
 # in, the session starts right here as before.
@@ -193,14 +195,21 @@ _cckit_bookmark_show_pane() {
 }
 
 # Print a pane sitting at a shell prompt in the session's directory, or
-# nothing. The search covers every pane, or only the window named by a second
-# argument (a tmux target such as `=work:2`). When several qualify, a window
-# named after the directory wins (windows here are named per project), then
-# the most recently used window, then the pane selected in its window. tmux
-# keeps activity per window, not per pane, hence the last step.
+# nothing. The search covers every pane, or only the window or tmux session
+# named by a second argument (a tmux target such as `=work:2` or `=work`).
+# When several qualify, a window named as the third argument wins (the window
+# name recorded on the bookmark), then a window named after the directory
+# (windows here are named per project), then the most recently used window,
+# then the pane selected in its window. tmux keeps activity per window, not
+# per pane, hence the last step.
 _cckit_bookmark_pane_in_dir() {
-  local dir=$1 scope=(-a) id cmd cwd wname wact pactive named found=()
-  [[ -n $2 ]] && scope=(-t "$2")
+  local dir=$1 scope=(-a) want=$3 id cmd cwd wname wact pactive named found=()
+  # tmux forbids `:` in session names, so a target without one is a session.
+  if [[ $2 == *:* ]]; then
+    scope=(-t "$2")
+  elif [[ -n $2 ]]; then
+    scope=(-s -t "$2")
+  fi
   [[ -d $dir ]] || return
   tmux list-panes "${scope[@]}" -F $'#{pane_id}\t#{pane_current_command}\t#{pane_current_path}\t#{window_name}\t#{window_activity}\t#{pane_active}' 2>/dev/null |
     while IFS=$'\t' read -r id cmd cwd wname wact pactive; do
@@ -208,7 +217,13 @@ _cckit_bookmark_pane_in_dir() {
       [[ ${cmd#-} == (zsh|bash|fish|sh) ]] || continue
       # :A resolves symlinks, so /tmp and /private/tmp compare equal.
       [[ ${cwd:A} == ${dir:A} ]] || continue
-      [[ $wname == "${dir:t}" ]] && named=1 || named=0
+      if [[ -n $want && $wname == "$want" ]]; then
+        named=2
+      elif [[ $wname == "${dir:t}" ]]; then
+        named=1
+      else
+        named=0
+      fi
       found+=("$named"$'\t'"$wact"$'\t'"$pactive"$'\t'"$id")
     done
   (( $#found )) || return
@@ -221,16 +236,21 @@ _cckit_bookmark_pane_in_dir() {
 #
 #   recorded  the recorded pane, still in the recorded session and window
 #   window    another pane in the recorded window, in the session's directory
+#   session   a pane elsewhere in the recorded session, in the directory
 #   new       a new window in the recorded session
 #   dir       a pane in the session's directory anywhere (no usable record)
 #
 # Pane ids are renumbered whenever the tmux server restarts, while session and
 # window survive a tmux-resurrect restore, so the pane id is trusted only where
 # session and window still agree, and the window is searched when it does not.
-# A pane is reused only at a shell prompt, since typing into anything else
-# would feed the command to that program.
+# The recorded window index goes stale too: it is taken when the bookmark is
+# written, and a window moved since (renumbered, say) leaves it pointing at
+# another window or none, so the rest of the session is searched before a new
+# window is opened, preferring the recorded window name. A pane is reused only
+# at a shell prompt, since typing into anything else would feed the command to
+# that program.
 _cckit_bookmark_launch_pane() {
-  local pane=$1 sess=$2 win=$3 dir=$4 cmd found
+  local pane=$1 sess=$2 win=$3 dir=$4 wname=$5 cmd found
   if [[ -z $sess ]] || ! tmux has-session -t "=$sess" 2>/dev/null; then
     found=$(_cckit_bookmark_pane_in_dir "$dir")
     [[ -n $found ]] && print -r -- "$found dir"
@@ -253,6 +273,11 @@ _cckit_bookmark_launch_pane() {
       return
     fi
   fi
+  found=$(_cckit_bookmark_pane_in_dir "$dir" "=$sess" "$wname")
+  if [[ -n $found ]]; then
+    print -r -- "$found session"
+    return
+  fi
   if [[ -d $dir ]]; then
     found=$(tmux new-window -d -P -F '#{pane_id}' -t "=$sess:" -c "$dir")
   else
@@ -263,7 +288,7 @@ _cckit_bookmark_launch_pane() {
 
 cckit-bookmark-resume() {
   local json line id rec name tags cwd dir agent live pid pane sess bold dim mag rst
-  local tpane tsess twin launch how keys root ws out key offer others=()
+  local tpane tsess twin twname launch how keys root ws out key offer others=()
   local help=$'enter   再開する。動いているセッションは起動せず、その pane に移る\nctrl-o  新しい jj workspace（~/<repo>-<名前>、編集できる）で再開し、その場所を記録する\n[tmux]  記録した tmux の pane で起動する（ctrl-o のときも）\n?       詳しいルール' rules
   read -r -d '' rules <<'EOF'
 どのディレクトリで再開するか
@@ -281,10 +306,14 @@ cckit-bookmark-resume() {
      に残っていて、シェルのプロンプトで待っている
   2. その window の中で、同じディレクトリにいる
      空いた pane
-  3. その tmux セッションに開く新しい window
-  4. 記録がない、または tmux セッションが消えて
+  3. その tmux セッションの他の window で、同じ
+     ディレクトリにいる空いた pane。記録した
+     window 名の window を優先する（window の番号
+     は記録した後に変わることがある）
+  4. その tmux セッションに開く新しい window
+  5. 記録がない、または tmux セッションが消えて
      いるとき、同じディレクトリにいる空いた pane
-  5. それ以外、または選ばれた pane がこの pane
+  6. それ以外、または選ばれた pane がこの pane
      のときは、ここ
 
 画面が移るかどうか
@@ -333,8 +362,9 @@ EOF
   # U+001F is not whitespace, so `read` keeps an empty name or tag field.
   rec=$(print -r -- "$json" | jq -r --arg id "$id" '.[] | select(.session_id == $id) |
     [ (.name // ""), (.tags | map("#" + .) | join(" ")), .cwd,
-      (.tmux.pane // ""), (.tmux.session // ""), (.tmux.window // "") ] | join("\u001f")')
-  IFS=$'\x1f' read -r name tags cwd tpane tsess twin <<< "$rec"
+      (.tmux.pane // ""), (.tmux.session // ""), (.tmux.window // ""),
+      (.tmux.window_name // "") ] | join("\u001f")')
+  IFS=$'\x1f' read -r name tags cwd tpane tsess twin twname <<< "$rec"
 
   dir=$(_cckit_bookmark_resolve_dir "$cwd")
 
@@ -420,14 +450,15 @@ EOF
 
   print -r -- "  ${dim}run${rst} ${bold}${agent[*]}${rst}"
 
-  launch=$(_cckit_bookmark_launch_pane "$tpane" "$tsess" "$twin" "$dir")
+  launch=$(_cckit_bookmark_launch_pane "$tpane" "$tsess" "$twin" "$dir" "$twname")
   how=${launch#* } launch=${launch%% *}
   if [[ -n $launch ]]; then
     sess=$(tmux display-message -p -t "$launch" '#{session_name}:#{window_index}')
     case $how in
       recorded) how="where it was bookmarked" ;;
       window) how="its window; the recorded pane $tpane is busy or gone" ;;
-      new) how="new window; nothing idle in $tsess:$twin" ;;
+      session) how="its tmux session; nothing idle in the recorded window $tsess:$twin" ;;
+      new) how="new window; nothing idle in $tsess in this directory" ;;
       dir) how="an idle pane in this directory" ;;
     esac
     print -r -- "  ${dim}in  ${rst} ${bold}tmux $sess $launch${rst} ${dim}($how)${rst}"

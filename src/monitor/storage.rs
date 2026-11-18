@@ -148,7 +148,7 @@ impl Storage {
     /// Note: We don't use PID-based checks because the stored PID is the hook's
     /// parent shell process (short-lived /bin/sh), not the claude process itself.
     /// Instead, we check if any claude process is running on the session's TTY.
-    fn is_stale(session: &super::session::Session) -> bool {
+    pub(crate) fn is_stale(session: &super::session::Session) -> bool {
         if session.tty == "unknown" {
             // No TTY (e.g. desktop app): check if pid is still alive
             return session.pid.is_none_or(|pid| !Self::pid_alive(pid));

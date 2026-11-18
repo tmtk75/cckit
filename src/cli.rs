@@ -305,6 +305,44 @@ survive the session ending. `session recent` and `session search` show them, and
         execute: bool,
     },
 
+    /// Record which AI session runs in which tmux pane, for `session restore` after a reboot
+    #[command(after_help = "\
+Meant to run from tmux-resurrect's post-save hook, so the record and resurrect's layout
+describe the same moment:
+
+  set -g @resurrect-hook-post-save-all '/absolute/path/to/cckit session snapshot >/dev/null'
+
+Claude Code and Codex sessions are recorded by tmux session, window index and pane index.
+An empty result is not written, so a save taken after a reboot, before anything was
+restored, leaves the snapshot worth restoring in place. The newest 20 are kept.")]
+    Snapshot,
+
+    /// Resume the sessions of the last `session snapshot` in their tmux panes (dry-run by default)
+    #[command(after_help = "\
+Run it after tmux-resurrect has rebuilt the layout. Each session is resumed with
+`claude --resume <id>` or `codex resume <id>` typed into the pane it ran in, only when
+that pane sits at a shell prompt. A session already running again is skipped.")]
+    Restore {
+        #[arg(
+            long,
+            help = "Type the resume commands into the panes (default is dry-run)"
+        )]
+        execute: bool,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Snapshot file to restore from (default: the newest)"
+        )]
+        from: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            value_name = "SECS",
+            default_value = "3",
+            help = "Seconds to wait between sessions, so they do not all start at once"
+        )]
+        interval: u64,
+    },
+
     /// Focus a Ghostty tab by project name (macOS only)
     Focus {
         /// Project name to search for in tab titles
@@ -8193,6 +8231,24 @@ pub fn run() {
                 Some(SessionCommands::Sync { execute }) => {
                     run_sync(execute);
                 }
+                Some(SessionCommands::Snapshot) => {
+                    if let Err(e) = monitor::snapshot::run_snapshot() {
+                        eprintln!("{}: {}", "Error".red(), e);
+                        std::process::exit(1);
+                    }
+                }
+                Some(SessionCommands::Restore {
+                    execute,
+                    from,
+                    interval,
+                }) => {
+                    if let Err(e) =
+                        monitor::snapshot::run_restore(from.as_deref(), execute, interval)
+                    {
+                        eprintln!("{}: {}", "Error".red(), e);
+                        std::process::exit(1);
+                    }
+                }
                 Some(SessionCommands::Focus { project }) => {
                     match monitor::focus::focus_ghostty_tab(&project) {
                         Ok(true) => {
@@ -9039,6 +9095,8 @@ mod alias_tests {
             ["cckit", "s", "u"],
             ["cckit", "s", "h"],
             ["cckit", "s", "f"],
+            // `restore --execute` types into tmux panes.
+            ["cckit", "s", "re"],
         ] {
             assert!(
                 Cli::try_parse_from(argv).is_err(),

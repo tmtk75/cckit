@@ -366,7 +366,9 @@ When the session runs inside tmux, `set` also records its pane (`tmux` in `ls --
 with fzf and resumes it back in that pane when the pane is at a shell prompt. Pane ids change
 when the tmux server restarts, so when the recorded one no longer sits in the recorded
 session and window, an idle pane in that window and directory is used (tmux-resurrect
-restores windows), then a new window in that tmux session. A bookmark with no recorded pane,
+restores windows), then one in that directory elsewhere in the tmux session, preferring the
+recorded window name (a window moved since the bookmark was written leaves its recorded
+index stale), then a new window in that tmux session. A bookmark with no recorded pane,
 or whose tmux session is gone, goes to a pane at a shell prompt in the session's directory;
 among several, a window named after the directory wins, then the most recently used window.
 When another live Claude Code session is already working in the same jj checkout, it offers
@@ -374,6 +376,33 @@ to create a jj workspace instead (prefilled as `~/<repo>-<bookmark name>`; clear
 resume in place), resumes there, and records the new directory with `bookmark update --cwd`.
 Pressing ctrl-o instead of enter in the picker makes the same offer even when nobody else is
 in the checkout; a session that is still running is not moved (quit it first).
+
+### Restoring sessions after a reboot
+
+tmux-resurrect brings back the tmux layout and Ghostty's `window-save-state` brings back the
+tabs, but neither knows which Claude Code or Codex session ran in which pane, nor which tab
+showed which tmux session. `cckit session snapshot` records both; hook it to resurrect's save
+so the record matches the saved layout (use the binary's absolute path: the tmux server does
+not see mise shims; stdout is dropped so the summary does not pop up over the pane):
+
+```tmux
+set -g @resurrect-hook-post-save-all '~/.cargo/bin/cckit session snapshot >/dev/null'
+```
+
+After a reboot, restore the layout with resurrect, then:
+
+```bash
+cckit session restore            # dry run: one line per tab and pane, with what it would do
+cckit session restore --execute  # type the commands
+```
+
+Each restored Ghostty tab that showed a tmux session gets `tmux attach -t '=<session>'`, and
+each pane gets `cd <dir> && claude --resume <id>` (or `codex resume <id>`), a few seconds apart
+(`--interval`). Nothing is typed into a tab or pane that is not at a shell prompt, and a
+session already running again is skipped. Tabs are recognised by the title set with "Change
+Tab Title"; a tab without one is not restored. `--from <file>` restores an older snapshot from
+`~/Library/Application Support/cckit/tmux-snapshots/`, for when a save was taken after the
+reboot.
 
 ## ls Command
 
