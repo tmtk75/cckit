@@ -202,19 +202,16 @@ pub fn model_short_label(model: &str) -> Option<String> {
     Some(label.to_string())
 }
 
-/// Families Gemini ids name after the version, e.g. "gemini-3.8-flash-high".
-const GEMINI_FLAVOURS: [(&str, &str); 4] = [
-    ("flash", "Flash"),
-    ("pro", "Pro"),
-    ("ultra", "Ultra"),
-    ("nano", "Nano"),
-];
+/// Reasoning effort levels agy appends to a Gemini id, e.g. "gemini-3.8-high".
+const GEMINI_EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Parse "gemini-<version>[-<flavour>][-<effort>]" into "3.8 Flash".
 ///
 /// Like the Claude and GPT parsers, this reads the version instead of enumerating
-/// releases, so a generation newer than this code still shows its number. The trailing
-/// effort level (`-high`, `-low`) that agy appends is a setting, not part of the model.
+/// releases, so a generation newer than this code still shows its number. The flavour
+/// is read the same way rather than looked up, since every Gemini flavour ("flash",
+/// "neon", ...) names a distinct model. The trailing effort level (`-high`, `-low`) that
+/// agy appends is a setting, not part of the model.
 fn gemini_label(m: &str) -> Option<String> {
     let rest = m.strip_prefix("gemini-")?;
     let mut parts = rest.split('-');
@@ -222,12 +219,18 @@ fn gemini_label(m: &str) -> Option<String> {
     if !version.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
-    let flavour = parts.next().and_then(|name| {
-        GEMINI_FLAVOURS
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, display)| *display)
-    });
+    let flavour = parts
+        .next()
+        .filter(|name| {
+            name.chars().all(|c| c.is_ascii_alphabetic()) && !GEMINI_EFFORTS.contains(name)
+        })
+        .map(|name| {
+            let mut chars = name.chars();
+            chars
+                .next()
+                .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        });
     Some(match flavour {
         Some(flavour) => format!("{version} {flavour}"),
         None => version.to_string(),
@@ -1016,6 +1019,22 @@ mod gemini_label_tests {
         assert_eq!(
             model_short_label("gemini-9.1-flash"),
             Some("Gemini 9.1 Flash".to_string())
+        );
+    }
+
+    #[test]
+    fn a_flavour_this_code_has_never_heard_of_is_still_shown() {
+        assert_eq!(
+            model_short_label("gemini-4-neon-high"),
+            Some("Gemini 4 Neon".to_string())
+        );
+    }
+
+    #[test]
+    fn an_effort_level_right_after_the_version_is_not_a_flavour() {
+        assert_eq!(
+            model_short_label("gemini-3.8-high"),
+            Some("Gemini 3.8".to_string())
         );
     }
 }

@@ -378,8 +378,9 @@ fn with_hover_runtime<R>(f: impl FnOnce(&mut HoverRuntime) -> R) -> R {
 static NOTIFIED_APPROVALS: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
-/// Per-project auto-focus disabled set (cwd paths). Projects in this set won't trigger auto-focus.
-pub static AF_DISABLED_PROJECTS: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+/// Per-project auto-focus enabled set (cwd paths). Only projects in this set trigger auto-focus;
+/// it is off by default.
+pub static AF_ENABLED_PROJECTS: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
 /// Bookmark text (`name #tag`) per session id, re-read with the session list so a
@@ -1087,9 +1088,9 @@ extern "C" fn key_down(_this: *mut AnyObject, _sel: Sel, event: *mut AnyObject) 
                     if let Some(session) = sessions.get(idx) {
                         let cwd = session.cwd.clone();
                         drop(sessions);
-                        let mut disabled = AF_DISABLED_PROJECTS.lock().unwrap();
-                        if !disabled.remove(&cwd) {
-                            disabled.insert(cwd);
+                        let mut enabled = AF_ENABLED_PROJECTS.lock().unwrap();
+                        if !enabled.remove(&cwd) {
+                            enabled.insert(cwd);
                         }
                     }
                 } else {
@@ -1097,17 +1098,17 @@ extern "C" fn key_down(_this: *mut AnyObject, _sel: Sel, event: *mut AnyObject) 
                     let sessions = SESSION_LIST.lock().unwrap();
                     let cwds: Vec<String> = sessions.iter().map(|s| s.cwd.clone()).collect();
                     drop(sessions);
-                    let mut disabled = AF_DISABLED_PROJECTS.lock().unwrap();
-                    let all_disabled = cwds.iter().all(|c| disabled.contains(c));
-                    if all_disabled {
-                        disabled.clear();
+                    let mut enabled = AF_ENABLED_PROJECTS.lock().unwrap();
+                    let any_enabled = cwds.iter().any(|c| enabled.contains(c));
+                    if any_enabled {
+                        enabled.clear();
                     } else {
                         for c in cwds {
-                            disabled.insert(c);
+                            enabled.insert(c);
                         }
                     }
                 }
-                persist_af_disabled();
+                persist_af_enabled();
             }
             c if c.len() == 1 && c.as_bytes()[0].is_ascii_digit() => {
                 let n = (c.as_bytes()[0] - b'0') as usize;
@@ -1410,28 +1411,28 @@ fn request_redraw() {
     update_af_label();
 }
 
-fn persist_af_disabled() {
-    let disabled = AF_DISABLED_PROJECTS.lock().unwrap().clone();
+fn persist_af_enabled() {
+    let enabled = AF_ENABLED_PROJECTS.lock().unwrap().clone();
     let storage = Storage::new();
-    let _ = storage.save_af_disabled(&disabled);
+    let _ = storage.save_af_enabled(&enabled);
 }
 
 fn update_af_label() {
     let ptr = *AF_LABEL_PTR.lock().unwrap();
     if let Some(ptr) = ptr {
         let sessions = SESSION_LIST.lock().unwrap();
-        let disabled = AF_DISABLED_PROJECTS.lock().unwrap();
+        let enabled = AF_ENABLED_PROJECTS.lock().unwrap();
         let total = sessions.len();
         let off_count = sessions
             .iter()
-            .filter(|s| disabled.contains(&s.cwd))
+            .filter(|s| !enabled.contains(&s.cwd))
             .count();
-        drop(disabled);
+        drop(enabled);
         drop(sessions);
-        let (text, color) = if total == 0 || off_count == 0 {
-            ("auto-focus: \u{2713}".to_string(), color_text())
-        } else if off_count == total {
+        let (text, color) = if total == 0 || off_count == total {
             ("auto-focus: \u{23F8}".to_string(), color_dim())
+        } else if off_count == 0 {
+            ("auto-focus: \u{2713}".to_string(), color_text())
         } else {
             (
                 format!("auto-focus: {}/{}", total - off_count, total),
@@ -1952,7 +1953,7 @@ fn rebuild_view_mission_control(view: &NSView) {
         let tool = session.last_tool.as_deref().unwrap_or("-");
         let stats = format_session_stats(session);
         let path = session.short_cwd();
-        let af_off = AF_DISABLED_PROJECTS.lock().unwrap().contains(&session.cwd);
+        let af_off = !AF_ENABLED_PROJECTS.lock().unwrap().contains(&session.cwd);
         let af_icon = if af_off { "\u{23F8}" } else { "\u{2713}" };
 
         // Context bar inline (small, right-aligned before AF)
@@ -2288,7 +2289,7 @@ fn rebuild_view_classic(view: &NSView) {
         view.addSubview(&path_label);
 
         let ctx_info = context_bar_info(session);
-        let af_off = AF_DISABLED_PROJECTS.lock().unwrap().contains(&session.cwd);
+        let af_off = !AF_ENABLED_PROJECTS.lock().unwrap().contains(&session.cwd);
         let af_col = if af_off { "\u{23F8}" } else { "\u{2713}" };
         let ctx_col_w: CGFloat = if any_has_context {
             CL_CONTEXT_COL_WIDTH
@@ -2588,9 +2589,9 @@ fn update_sessions_and_redraw() {
                 .iter()
                 .any(|s| s.key() == *k && s.status == SessionStatus::AwaitingApproval)
         });
-        let disabled = AF_DISABLED_PROJECTS.lock().unwrap();
+        let enabled = AF_ENABLED_PROJECTS.lock().unwrap();
         for s in sessions.iter() {
-            if disabled.contains(&s.cwd) {
+            if !enabled.contains(&s.cwd) {
                 continue;
             }
             if s.status == SessionStatus::AwaitingApproval
@@ -2613,7 +2614,7 @@ fn update_sessions_and_redraw() {
                 done = true;
             }
         }
-        drop(disabled);
+        drop(enabled);
         (approval, done)
     };
 
@@ -2827,11 +2828,11 @@ fn set_app_icon(app: &NSApplication) {
 
 /// App entry point: the session window is the whole app.
 pub fn run_app() -> Result<(), Box<dyn std::error::Error>> {
-    // Load persisted AF disabled set
+    // Load persisted AF enabled set
     {
         let storage = Storage::new();
-        let loaded = storage.load_af_disabled();
-        *AF_DISABLED_PROJECTS.lock().unwrap() = loaded;
+        let loaded = storage.load_af_enabled();
+        *AF_ENABLED_PROJECTS.lock().unwrap() = loaded;
         *PROJECT_COL_WIDTH.lock().unwrap() = storage.load_project_column_width();
     }
 
@@ -3051,10 +3052,10 @@ fn setup_window(
         NSPoint::new(LEFT_PAD, 3.0),
         NSSize::new(120.0, FOOTER_HEIGHT - 3.0),
     );
-    let af_color = color_text();
+    let af_color = color_dim();
     let af_label = create_mono_label(
         mtm,
-        "auto-focus: \u{2713}",
+        "auto-focus: \u{23F8}",
         af_rect,
         &af_color,
         FONT_SIZE_SMALL,

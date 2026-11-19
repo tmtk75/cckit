@@ -20,7 +20,7 @@ Automatically bring the cckit app window to the front when Claude requires user 
 
 ## Controls
 
-- **Granularity**: Per-project ON/OFF toggle
+- **Granularity**: Per-project ON/OFF toggle, OFF by default
 - **Delay settings**: Configurable per pattern (managed via config file)
 - **Notification method**: Window bring-to-front only (no sound or macOS notifications)
 
@@ -33,5 +33,5 @@ Automatically bring the cckit app window to the front when Claude requires user 
 
 - `bring_window_to_front()`: `window.rs` (`orderFrontRegardless` + `activateIgnoringOtherApps`)
 - Timer: state change detection via `update_sessions_and_redraw()` every 2 seconds
-- AF disabled storage: `~/.local/share/cckit/af_disabled.json`
+- AF enabled storage: `<data_dir>/af_enabled.json` (lists the projects turned ON; the older `af_disabled.json` is no longer read)
 - UI toggle: `f` key (per-project when a row is selected, bulk toggle when none selected)

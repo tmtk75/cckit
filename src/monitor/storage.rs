@@ -8,7 +8,9 @@ use std::io::Write;
 
 const SESSIONS_FILE: &str = "sessions.json";
 const LOCK_FILE: &str = "sessions.lock";
-const AF_CONFIG_FILE: &str = "af_disabled.json";
+// Auto-focus is off unless a project is listed here. An older build kept the opposite
+// list in `af_disabled.json`; that file is no longer read.
+const AF_CONFIG_FILE: &str = "af_enabled.json";
 const WINDOW_FRAME_FILE: &str = "window_frame.json";
 const PROJECT_COLUMN_FILE: &str = "project_column_width.json";
 
@@ -209,15 +211,15 @@ impl Storage {
         })
     }
 
-    /// Load AF disabled projects set
-    pub fn load_af_disabled(&self) -> std::collections::HashSet<String> {
+    /// Load the projects with auto-focus turned on
+    pub fn load_af_enabled(&self) -> std::collections::HashSet<String> {
         let af_path = self.path.parent().unwrap().join(AF_CONFIG_FILE);
         let content = fs::read_to_string(&af_path).unwrap_or_default();
         serde_json::from_str(&content).unwrap_or_default()
     }
 
-    /// Save AF disabled projects set (atomic write via tmp + rename)
-    pub fn save_af_disabled(&self, disabled: &std::collections::HashSet<String>) -> io::Result<()> {
+    /// Save the projects with auto-focus turned on (atomic write via tmp + rename)
+    pub fn save_af_enabled(&self, enabled: &std::collections::HashSet<String>) -> io::Result<()> {
         self.ensure_dir()?;
         let dir = self
             .path
@@ -225,7 +227,7 @@ impl Storage {
             .ok_or_else(|| io::Error::other("Invalid data path"))?;
         let af_path = dir.join(AF_CONFIG_FILE);
         let tmp_path = dir.join(format!("{}.tmp.{}", AF_CONFIG_FILE, std::process::id()));
-        let content = serde_json::to_string_pretty(disabled)?;
+        let content = serde_json::to_string_pretty(enabled)?;
 
         {
             let mut file = OpenOptions::new()

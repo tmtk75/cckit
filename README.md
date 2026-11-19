@@ -833,7 +833,7 @@ open dist/CCKit.app
 | `↑↓` / `jk` | Navigate sessions |
 | `⏎` | Focus selected session's terminal |
 | `1-9` | Jump to session by number |
-| `f` | Toggle auto-focus for selected project (or all if none selected) |
+| `f` | Toggle auto-focus for selected project (or all if none selected). Off by default |
 | `Esc` | Deselect and hide window |
 | `Cmd+H` | Hide window |
 | `Cmd+Opt+H` | Hide other apps |
