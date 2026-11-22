@@ -5,7 +5,6 @@ pub mod monitor_usage;
 pub mod progress;
 pub mod recent;
 pub mod search;
-pub mod skill_usage;
 
 use chrono::{DateTime, Utc};
 use std::io;
@@ -114,20 +113,6 @@ pub fn scan_all_sessions_with_progress() -> Vec<SessionRecord> {
     sessions
 }
 
-/// Aggregate Skill firings from every transcript, drawing a progress line while the scan
-/// runs. Returns an empty map when the history directory does not exist.
-pub fn scan_skill_firings_with_progress()
--> std::collections::HashMap<String, skill_usage::SkillFiring> {
-    let Some(home) = dirs::home_dir() else {
-        return std::collections::HashMap::new();
-    };
-    let paths = skill_usage::collect_jsonl_paths(&home.join(".claude/projects"));
-    let progress = progress::ScanProgress::start("scanning transcripts", paths.len());
-    let firings = skill_usage::aggregate_paths(&paths, || progress.tick());
-    progress.finish();
-    firings
-}
-
 /// Collect the Monitor launches recorded in every transcript, drawing a progress line
 /// while the scan runs. Returns the launches and how many files were read, so the caller
 /// can report the corpus it covered. Empty when the history directory does not exist.
@@ -135,7 +120,7 @@ pub fn scan_monitor_launches_with_progress() -> (Vec<monitor_usage::MonitorLaunc
     let Some(home) = dirs::home_dir() else {
         return (Vec::new(), 0);
     };
-    let paths = skill_usage::collect_jsonl_paths(&home.join(".claude/projects"));
+    let paths = loader::collect_jsonl_paths(&home.join(".claude/projects"));
     let progress = progress::ScanProgress::start("scanning transcripts", paths.len());
     let launches = monitor_usage::collect_paths(&paths, || progress.tick());
     progress.finish();

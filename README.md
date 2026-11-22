@@ -17,10 +17,8 @@ cckit helps you manage and monitor your AI coding tool sessions:
 - **Multi-tool Support** - Works with Claude Code, OpenAI Codex, Antigravity (`agy`) and Grok via hooks
 - **Quota Usage** (`usage`) - See how much of each tool's plan quota is used and left
 - **Project Inspection** (`ls`) - View all Claude Code projects with their skills, agents, commands, plugins, and MCP servers at a glance
-- **Skill/MCP/Agent Management** (`skill`, `mcp`, `agent`) - List, copy, promote, validate, and remove skills, MCP servers, and agents across projects
 - **Permissions Audit** (`permissions`) - List, audit, and clean risky allow/deny rules across all projects
-- **Environment Cleanup** (`tidy-up`, `prune`, `sync`) - Analyze for cleanup opportunities and remove stale data
-- **Marketplace Inspection** (`marketplace`) - Inspect and validate custom plugin marketplace directories
+- **Environment Cleanup** (`prune`, `sync`) - Remove stale data
 
 ## Install
 
@@ -41,12 +39,7 @@ cckit session      # Manage Claude Code sessions (opens the window app)
 cckit ls           # List Claude Code projects
 cckit usage        # Show how much of each AI tool's plan quota is used and left
 cckit monitor      # Inspect background Monitor tasks launched by past sessions
-cckit skill        # Manage skills across projects (ls, copy, promote, validate, how-to-remove)
-cckit mcp          # Manage MCP servers across projects (ls, copy, how-to-remove)
-cckit agent        # Manage agents across projects (ls, how-to-remove)
 cckit permissions  # List/audit permissions across all projects
-cckit tidy-up      # Analyze skills, MCP servers, and plugins for cleanup opportunities
-cckit marketplace  # Inspect and validate a custom plugin marketplace
 cckit config       # Show ~/.claude.json contents in a readable format
 cckit prune        # Remove non-existent paths from ~/.claude.json
 cckit notify       # Send macOS notification (macOS only)
@@ -63,11 +56,10 @@ The commands typed daily carry a one- or two-letter alias, listed by `--help` as
 cckit s b s -c "something"   # = cckit session bookmark set --current "something"
 cckit s r                    # = cckit session recent
 cckit s s auth               # = cckit session search auth
-cckit sk l                   # = cckit skill ls
 ```
 
-`ls` is `l` wherever a command lists things. `session` is `s`, `skill` is `sk`, `mcp` is
-`mc`, `monitor` is `mon`, `agent` is `a`, `marketplace` is `mk`, `usage` is `u`. Under `session`: `l`, `s`
+`ls` is `l` wherever a command lists things. `session` is `s`, `monitor` is `mon`, `usage`
+is `u`. Under `session`: `l`, `s`
 (search), `r` (recent), `b` (bookmark); under `bookmark`: `s` (set), `l`, `i` (id), `t`
 (tag), `u` (update). `bookmark ls --group-by tag` is `cckit s b l -g t` (`-g p` for path). `install`, `uninstall`, `hook`, `sync` and `focus` keep their full names on purpose,
 so a slip of the finger cannot rewrite a hook configuration.
@@ -457,104 +449,6 @@ cckit ls --no-skills --no-agents --no-mcp --no-commands
     - serena (stdio) - uvx serena start-mcp-server from ~/.ghq/github.com/example/project/.mcp.json
 ```
 
-## skill Command
-
-Manage skills across all projects. List, copy between projects, promote to global scope, and validate for security.
-
-```bash
-# List all skills with their origin (personal, marketplace, plugin, etc.)
-cckit skill ls
-
-# Filter by name
-cckit skill ls -f terraform
-
-# Show skills in a specific project
-cckit skill ls .
-
-# Show only duplicates
-cckit skill ls --dupes
-
-# Copy a skill from another project
-cckit skill copy --from ~/other-project -n my-skill
-
-# Promote a project skill to user scope (~/.claude/skills/)
-cckit skill promote -n my-skill
-
-# Show how to remove/uninstall each skill
-cckit skill how-to-remove
-
-# Validate skills for security concerns (embedded shell commands, etc.)
-cckit skill validate                              # All installed skills
-cckit skill validate https://github.com/user/repo # GitHub URL
-cckit skill validate ./path/to/skill/             # Local path
-```
-
-## mcp Command
-
-Manage MCP servers across all projects.
-
-```bash
-# List all MCP servers with their origin
-cckit mcp ls
-
-# Filter by name
-cckit mcp ls -f notion
-
-# Show one server in detail: every definition (global/user/local/project/plugin) with its
-# full config, the .mcp.json approval per project, /mcp toggles and permission rules.
-# env/header values are masked unless --reveal; --json for a machine-readable object.
-cckit mcp show aws-mcp
-cckit mcp show zab          # unique substring; lists candidates when ambiguous
-
-# Copy an MCP server config from another project
-cckit mcp copy --from ~/other-project -n my-server
-```
-
-## agent Command
-
-Manage agents across all projects.
-
-```bash
-# List all agents with their origin
-cckit agent ls
-
-# Filter by name
-cckit agent ls -f root-cause
-
-# Show how to remove/uninstall each agent
-cckit agent how-to-remove
-```
-
-## tidy-up Command
-
-Analyze skills, MCP servers, and plugins for cleanup opportunities.
-
-```bash
-# Full analysis
-cckit tidy-up
-
-# Skills only
-cckit tidy-up --skills-only
-
-# MCP servers only
-cckit tidy-up --mcp-only
-
-# Show context budget summary only
-cckit tidy-up --budget-only
-```
-
-## marketplace Command
-
-Inspect and validate a custom plugin marketplace directory.
-
-```bash
-# Show all plugins, skills, hooks, and MCP servers
-cckit marketplace summary ./my-marketplace
-
-# Validate structure and consistency
-cckit marketplace doctor ./my-marketplace
-```
-
 ## config Command
 
 Show `~/.claude.json` contents in a readable format.
@@ -768,30 +662,11 @@ cckit reads `config.toml` from the current directory, `~/.config/cckit/config.to
 platform config directory (first one found wins; they are not merged).
 
 ```toml
-# Paths to skip when scanning projects (ls, skill, mcp, ...).
+# Paths to skip when scanning projects (`cckit ls`).
 # A pattern with `*` or `?` is a glob, otherwise it matches as a prefix. A leading `~/` expands.
 disable_paths = [
     "/path/to/ignore",
     "/path/with/glob/*",
-]
-
-# Skills to hide from `cckit skill stale`, for skills you knowingly keep around
-# but rarely fire. Every entry is a glob, matched against the skill name (the
-# directory name and the frontmatter `name`) and against the skill directory
-# path. A glob with no wildcards matches exactly, so a bare name works as-is.
-# A leading `~/` expands; a pattern that is not absolute matches anywhere in the
-# path, so `github.com/acme/**` hides every skill under that org.
-skill_stale_exclude = [
-    "isms-monthly-audit",
-    "slack-*",
-    "github.com/acme/**",
-]
-
-# MCP servers you duplicate on purpose (e.g. one per project), hidden from the
-# duplicate warnings in `cckit mcp ls` and `cckit tidy-up`. Every entry is a glob
-# matched against the server name; a glob with no wildcards matches exactly.
-mcp_dupes_exclude = [
-    "backlog",
 ]
 ```
 
@@ -865,14 +740,6 @@ open dist/CCKit.app
 1. Scans all Claude Code transcript JSONL files under `~/.claude/projects/`
 2. Parses user/assistant turns with timestamps
 3. Matches search terms (AND logic) against session text, retrying fuzzily when nothing matches
-
-### skill/mcp/agent commands
-
-1. Scans global (`~/.claude/`) and all project `.claude/` directories
-2. Detects origin: personal (skill-creator), marketplace, installed plugin, or project-local
-3. `copy` transfers configurations between projects
-4. `promote` moves project-local skills to user scope (`~/.claude/skills/`)
-5. `validate` checks skills for embedded shell commands and other security concerns
 
 ### permissions command
 

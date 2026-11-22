@@ -577,7 +577,7 @@ pub fn collect_paths(paths: &[PathBuf], on_file: impl Fn() + Sync + Send) -> Vec
 
 /// Walk every `*.jsonl` under `root`, collecting the Monitor launches recorded in them.
 pub fn collect_launches(root: &Path) -> Vec<MonitorLaunch> {
-    collect_paths(&super::skill_usage::collect_jsonl_paths(root), || {})
+    collect_paths(&super::loader::collect_jsonl_paths(root), || {})
 }
 
 #[derive(Debug, Clone)]

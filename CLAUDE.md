@@ -44,12 +44,12 @@ them (`session ls --menubar`, `app --menubar-only`, the ratatui session monitor 
 ratatui `session search -i` browser were all removed on purpose, and `ratatui` is no longer
 a dependency).
 
-**CLI layer** (`src/cli.rs`, ~8500 lines): All subcommand definitions (clap derive), project scanning logic (`ls`, `prune`, `config`, `doctor`, `status`, `tidy-up`, `permissions`), YAML frontmatter parsing for skills/agents/commands, and dedicated `skill`/`mcp`/`agent` management subcommands (`ls`, `copy`, `promote`, `prune`, `remove`, `stale`, `how-to-remove`, `validate`). `mcp prune` removes stale MCP residue (orphaned `enabledMcpjsonServers`/`disabledMcpjsonServers` approvals and empty `.mcp.json` files); `mcp remove` deletes matching MCP server definitions across project/user/global scopes (plugin entries are reported, not removed); both are dry-run by default with `--execute` to apply and `.bak` backups. `mcp show <name>` is the read-only detail view for one server: every definition with its raw config (local scope, `~/.claude.json` `projects[path].mcpServers`, is read here only, not by `ls`/`remove`), the `.mcp.json` approval from the project's `settings.local.json`/`settings.json` and the user settings (a rejection wins), the `/mcp` toggles (`disabledMcpServers`/`enabledMcpServers`, keyed `plugin:<plugin>:<name>` for plugins), and the `~/.claude/settings.json` permission rules under `mcp__<name>__` / `mcp__plugin_<plugin>_<name>__`. `env`/`headers` values are masked as `***` (a bare `${VAR}` reference is kept) unless `--reveal`, and `--json` masks the same way. `skill remove` moves matching directory skills to a reversible trash (`<data_dir>/trash/`; marketplace/plugin untouched). `skill stale` mines Skill tool invocations from `~/.claude/projects/**/*.jsonl` to flag skills not fired in `--days N` (default 90), with an origin label (`self` / `external:marketplace` / `external:installed`).
+**CLI layer** (`src/cli.rs`, ~3300 lines): All subcommand definitions (clap derive), project scanning logic (`ls`, `prune`, `config`, `doctor`, `status`, `permissions`) and YAML frontmatter parsing for skills/agents/commands. The `skill`, `mcp`, `agent`, `marketplace` and `tidy-up` subcommands were removed on purpose: they went unused, and the ones that deleted skills or MCP definitions were run by mistake. Do not reintroduce them.
 
 **Subcommand aliases** are explicit `visible_alias` attributes, not clap's
-`infer_subcommands`: `s` is ambiguous between `session`, `skill` and `status`, so inference
+`infer_subcommands`: `s` is ambiguous between `session` and `status`, so inference
 rejects the shortest form anyone actually wants to type. `ls` is `l` at every level;
-`session` `s`, `skill` `sk`, `mcp` `mc`, `monitor` `mon`, `agent` `a`, `marketplace` `mk`, `usage` `u`;
+`session` `s`, `monitor` `mon`, `usage` `u`;
 under `session` `s`/`r`/`b` for search/recent/bookmark, and under `bookmark` `s`/`l`/`i`/`t`/`u` (`u` is `update`).
 `bookmark ls --group-by` is `-g`, and its values take `p`/`t` aliases (`s b l -g t`);
 `--recent` is `-r` (`s b l -r`).
@@ -69,7 +69,6 @@ that collides fails the suite rather than a user's first invocation.
 | `format.rs` | Plain text and JSON output formatting |
 | `progress.rs` | Determinate scan progress on stderr, drawn only on a TTY and only after a 250ms delay |
 | `recent.rs` | `session recent`: age filter, project/branch grouping, one-line-per-session text and flat JSON output |
-| `skill_usage.rs` | Aggregate Skill tool invocations from transcripts (last-fired/count) for `skill stale` |
 | `monitor_usage.rs` | `monitor ls`: mine Monitor tool launches from transcripts, group by project and description, cross-check the process table for `--alive`, text and flat JSON output |
 
 `session search` runs the AND-term matcher first and, when it finds nothing, retries the same
@@ -178,8 +177,6 @@ Processes whose command no listed monitor claims are printed under `running but 
 (on stderr under `--json`) when the transcripts recorded them as a monitor launch, which keeps a
 running monitor from disappearing just because `--days`, `--filter` or a gone directory excluded
 its launch. The gone-directory drop happens before the liveness check for exactly that reason.
-
-**Marketplace module** (`src/marketplace.rs`): Plugin marketplace inspection and validation (`marketplace summary`, `marketplace doctor`).
 
 **Usage module** (`src/usage.rs`): `cckit usage` answers "how much of each tool's plan quota
 is used and left", read fresh on every run (no cache and no timer, by decision for now).
@@ -292,5 +289,5 @@ alias on purpose, like `install`/`uninstall`.
 - **Version**: embedded via `build.rs` running `git describe --always --dirty`
 - **Data directory**: `~/Library/Application Support/cckit/` (macOS) or `~/.local/share/cckit/` (Linux)
 - **Config**: reads `~/.claude.json` for project list, `~/.claude/settings.json` for Claude Code hooks, `~/.codex/hooks.json` for Codex hooks, `~/.gemini/config/hooks.json` for Antigravity hooks
-- Config: `./config.toml`, `~/.config/cckit/config.toml`, or the platform config dir (read by `load_cckit_config`; first found wins, no merging). Keys: `disable_paths` (project paths to skip; glob or prefix, leading `~/` expands) and `skill_stale_exclude` (skills hidden from `skill stale`; every entry is a glob matched against both the skill name and the skill directory path, so `github.com/org/**` excludes a whole org, and a wildcard-free glob is an exact name match), and `mcp_dupes_exclude` (MCP server names whose duplicates are intentional, hidden from duplicate warnings in `mcp ls` and `tidy-up`; globs matched against the server name)
+- Config: `./config.toml`, `~/.config/cckit/config.toml`, or the platform config dir (read by `load_cckit_config`; first found wins, no merging). Key: `disable_paths` (project paths `ls` skips; glob or prefix, leading `~/` expands)
 - Uses `serde_json` with `preserve_order` feature for JSON field ordering

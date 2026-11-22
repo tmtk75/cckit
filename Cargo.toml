@@ -13,21 +13,13 @@ clap = { version = "4.0", features = ["derive"] }
 dirs = "6.0"
 colored = "3.0"
 glob = "0.3"
-ureq = { version = "3.0", features = ["json"] }
 regex-lite = "0.1"
 serde_yaml = "0.9"
 
-# Terminal size and raw-mode prompts
+# Terminal width for fitting list output
 crossterm = "0.28"
 chrono = { version = "0.4", features = ["serde"] }
 fs2 = "0.4"
-
-# File watching
-notify = "7.0"
-
-# Signal handling
-ctrlc = "3.4"
-libc = "0.2.180"
 
 # Directory walker for session history search
 walkdir = "2"
@@ -40,7 +32,6 @@ fuzzy-matcher = "0.3"
 
 # macOS accessibility (for Ghostty tab focus)
 [target.'cfg(target_os = "macos")'.dependencies]
-accessibility = "0.2"
 accessibility-sys = "0.2"
 core-foundation = "0.10"
 
@@ -60,6 +51,7 @@ objc2-app-kit = { version = "0.3", features = [
     # For CG direct drawing (mission control theme)
     "NSBezierPath", "NSGraphicsContext"
 ] }
+# Not named in the code, but CALayer setters used by the notification window need this feature
 objc2-quartz-core = { version = "0.3", features = ["CALayer"] }
 block2 = "0.6"
 

@@ -57,22 +57,6 @@ disable_paths = [
   "/path/to/ignore",
   "/path/with/glob/*"
 ]
-
-# Skills hidden from `skill stale`. Every entry is a glob, matched against the skill name
-# (directory name and frontmatter `name`) and against the skill directory path. A glob with
-# no wildcards matches exactly. A leading `~/` expands; a non-absolute pattern matches
-# anywhere in the path.
-skill_stale_exclude = [
-  "isms-monthly-audit",
-  "slack-*",
-  "github.com/acme/**"
-]
-
-# MCP servers duplicated on purpose, hidden from duplicate warnings in `mcp ls` and
-# `tidy-up`. Every entry is a glob matched against the server name.
-mcp_dupes_exclude = [
-  "backlog"
-]
 ```
 
 ## prune Command

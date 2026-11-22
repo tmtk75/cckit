@@ -274,6 +274,29 @@ pub fn collect_session_paths(root: &Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// Collect every `*.jsonl` path under `root` (recursively, ignoring unreadable dirs),
+/// sidecar logs included: a Monitor launched by a subagent is recorded only in the
+/// subagent's transcript. Exposed separately from parsing so a caller can learn the total
+/// up front and report progress against it.
+pub fn collect_jsonl_paths(root: &Path) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
 /// Parse every path into a SessionRecord across rayon's pool, calling `on_file` once per
 /// file. `par_iter().filter_map().collect()` preserves the input order, so the result
 /// matches a sequential parse.
