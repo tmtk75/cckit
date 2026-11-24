@@ -502,44 +502,84 @@ enum Decision {
 /// Decide, per recorded session, which pane to type into. The window is found by index
 /// and name together; failing that by its name alone (a window that moved), and failing
 /// that by index alone, noting the new name (an automatically renamed window reads `zsh`
-/// after a restore where it read `claude` before). Only a pane at a shell prompt is typed
-/// into: anything else would get the command as its input.
+/// after a restore where it read `claude` before). Panes are claimed in that order across
+/// the whole snapshot, so an index-only guess never takes the pane a later record finds by
+/// name. Only a pane at a shell prompt is typed into: anything else would get the command
+/// as its input.
 fn plan(
     snapshot: &Snapshot,
     panes: &[PaneInfo],
     running: &HashSet<String>,
     dir_exists: impl Fn(&str) -> bool,
 ) -> Vec<(SnapPane, Decision)> {
+    let found: Vec<Result<Found, String>> = snapshot
+        .panes
+        .iter()
+        .map(|rec| locate(rec, panes, running, &dir_exists))
+        .collect();
+    let mut order: Vec<usize> = (0..found.len()).collect();
+    order.sort_by_key(|&i| found[i].as_ref().map(|f| f.by).ok());
     let mut used: HashSet<&str> = HashSet::new();
+    let mut decisions: Vec<Option<Decision>> = vec![None; found.len()];
+    for i in order {
+        let rec = &snapshot.panes[i];
+        decisions[i] = Some(match &found[i] {
+            Err(why) => Decision::Skip(why.clone()),
+            Ok(f) if !used.insert(f.pane.pane.as_str()) => {
+                Decision::Skip(format!("pane {} already taken", f.pane.pane))
+            }
+            Ok(f) => Decision::Resume {
+                pane: f.pane.pane.clone(),
+                keys: format!(
+                    "cd {} && {}",
+                    shell_quote(&rec.cwd),
+                    rec.agent.resume_command(&rec.session_id)
+                ),
+                note: f.note.clone(),
+            },
+        });
+    }
     snapshot
         .panes
         .iter()
-        .map(|rec| {
-            let decision = decide(rec, panes, running, &dir_exists, &mut used);
-            (rec.clone(), decision)
-        })
+        .cloned()
+        .zip(decisions.into_iter().flatten())
         .collect()
 }
 
-fn decide<'a>(
+/// How a recorded window was found again, in the order `plan` lets them claim panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FoundBy {
+    IndexAndName,
+    Name,
+    Index,
+}
+
+/// The pane a recorded session would be resumed in, before panes are handed out.
+struct Found<'a> {
+    pane: &'a PaneInfo,
+    by: FoundBy,
+    note: Option<String>,
+}
+
+fn locate<'a>(
     rec: &SnapPane,
     panes: &'a [PaneInfo],
     running: &HashSet<String>,
     dir_exists: &impl Fn(&str) -> bool,
-    used: &mut HashSet<&'a str>,
-) -> Decision {
+) -> Result<Found<'a>, String> {
     if running.contains(&rec.session_id) {
-        return Decision::Skip("already running".to_string());
+        return Err("already running".to_string());
     }
     if !dir_exists(&rec.cwd) {
-        return Decision::Skip("directory is gone".to_string());
+        return Err("directory is gone".to_string());
     }
     let in_session: Vec<&PaneInfo> = panes
         .iter()
         .filter(|p| p.session == rec.tmux_session)
         .collect();
     if in_session.is_empty() {
-        return Decision::Skip(format!("no tmux session {}", rec.tmux_session));
+        return Err(format!("no tmux session {}", rec.tmux_session));
     }
 
     let by_name: HashSet<u32> = in_session
@@ -547,41 +587,31 @@ fn decide<'a>(
         .filter(|p| p.window_name == rec.window_name)
         .map(|p| p.window)
         .collect();
-    let (window, note) = if by_name.contains(&rec.window) {
-        (rec.window, None)
+    let (window, by, note) = if by_name.contains(&rec.window) {
+        (rec.window, FoundBy::IndexAndName, None)
     } else if by_name.len() == 1 {
         let w = *by_name.iter().next().unwrap();
-        (w, Some(format!("window moved to {w}")))
+        (w, FoundBy::Name, Some(format!("window moved to {w}")))
     } else if let Some(p) = in_session.iter().find(|p| p.window == rec.window) {
         (
             rec.window,
+            FoundBy::Index,
             Some(format!("window now named {}", p.window_name)),
         )
     } else {
-        return Decision::Skip(format!("no window {} ({})", rec.window, rec.window_name));
+        return Err(format!("no window {} ({})", rec.window, rec.window_name));
     };
 
     let Some(pane) = in_session
         .iter()
         .find(|p| p.window == window && p.pane_index == rec.pane_index)
     else {
-        return Decision::Skip(format!("no pane {window}.{}", rec.pane_index));
+        return Err(format!("no pane {window}.{}", rec.pane_index));
     };
     if !is_shell(&pane.command) {
-        return Decision::Skip(format!("pane {} is running {}", pane.pane, pane.command));
+        return Err(format!("pane {} is running {}", pane.pane, pane.command));
     }
-    if !used.insert(pane.pane.as_str()) {
-        return Decision::Skip(format!("pane {} already taken", pane.pane));
-    }
-    Decision::Resume {
-        pane: pane.pane.clone(),
-        keys: format!(
-            "cd {} && {}",
-            shell_quote(&rec.cwd),
-            rec.agent.resume_command(&rec.session_id)
-        ),
-        note,
-    }
+    Ok(Found { pane, by, note })
 }
 
 /// Quote a word for the shell the keys are typed into. `=` is quoted because zsh expands
@@ -1112,6 +1142,23 @@ mod tests {
         let got = decisions(&s, &panes, &[]);
         assert!(matches!(got[0], Decision::Resume { .. }));
         assert_eq!(got[1], Decision::Skip("pane %7 already taken".to_string()));
+    }
+
+    #[test]
+    fn plan_lets_a_window_found_by_name_win_over_an_index_only_guess() {
+        // Window 10 was `devlog` and 11 was `js-box`; after the restore `devlog` is gone
+        // and `js-box` sits at 10. The earlier record must not take `js-box` by index.
+        let s = snap(vec![
+            rec("devlog", "work", 10, "devlog", 0),
+            rec("jsbox", "work", 11, "js-box", 0),
+        ]);
+        let panes = vec![pane("/dev/ttys001", "%22", "work", 10, 0, "zsh", "js-box")];
+        let got = decisions(&s, &panes, &[]);
+        assert_eq!(got[0], Decision::Skip("pane %22 already taken".to_string()));
+        assert!(
+            matches!(&got[1], Decision::Resume { pane, keys, note: Some(n) }
+            if pane == "%22" && keys.ends_with("--resume jsbox") && n == "window moved to 10")
+        );
     }
 
     #[test]

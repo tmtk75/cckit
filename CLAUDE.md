@@ -278,7 +278,9 @@ written so a save right after the reboot does not bury the one worth restoring.
 It types `tmux attach -t '=<session>'` into a restored tab (never opens one) and
 `cd <cwd> && claude --resume <id>` (or `codex resume <id>`) into a pane, `--interval` seconds
 apart, only where the foreground is a shell. A window is found by index and name, then by name
-alone (it moved), then by index alone (auto-renamed). A session whose record was updated after
+alone (it moved), then by index alone (auto-renamed), and panes are handed out in that order
+across the whole snapshot so an index-only guess never takes a pane another record finds by
+name. A session whose record was updated after
 the snapshot and is not stale counts as already running and is skipped. `restore` has no short
 alias on purpose, like `install`/`uninstall`.
 
