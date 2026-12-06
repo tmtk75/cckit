@@ -53,9 +53,10 @@ rejects the shortest form anyone actually wants to type. `ls` is `l` at every le
 under `session` `s`/`r`/`b` for search/recent/bookmark, and under `bookmark` `s`/`l`/`i`/`t`/`u` (`u` is `update`).
 `bookmark ls --group-by` is `-g`, and its values take `p`/`t` aliases (`s b l -g t`);
 `--recent` is `-r` (`s b l -r`).
-`install`, `uninstall`, `hook`, `sync` and `focus` are deliberately left unabbreviated, and
-`alias_tests` asserts they stay that way: those rewrite hook configuration, and a one-letter
-slip should not reach them. `Cli::command().debug_assert()` runs as a test so a new alias
+`install`, `uninstall`, `hook`, `sync`, `focus`, `restore`, `suspend` and `resume` are
+deliberately left unabbreviated, and `alias_tests` asserts they stay that way: those rewrite
+hook configuration, type into tmux panes or end a process, and a one-letter slip should not
+reach them. `Cli::command().debug_assert()` runs as a test so a new alias
 that collides fails the suite rather than a user's first invocation.
 
 **History module** (`src/history/`): Session search and browsing across past Claude Code transcripts.
@@ -202,6 +203,7 @@ tokens and cost), so it is reported as unavailable.
 | `session.rs` | `Session`, `SessionStatus`, `SessionStore` data models |
 | `storage.rs` | File-based storage with `fs2` file locking, atomic writes (tmp + rename) |
 | `snapshot.rs` | `session snapshot` / `session restore`: record which session runs in which tmux pane and which Ghostty tab shows which tmux session, and put both back after a reboot |
+| `suspend.rs` | `session suspend` / `session resume`: end a Claude Code process while keeping the session on the list (`suspended.json`), and start it again in its tmux pane |
 | `hook.rs` | Hook event handler for Claude Code, Codex, Antigravity and Grok (reads stdin JSON) |
 | `setup.rs` | Install/uninstall hooks in `~/.claude/settings.json`, `~/.codex/hooks.json` or `~/.gemini/config/hooks.json` |
 | `window.rs` | macOS NSWindow session monitor app via objc2 (`run_app`) |
@@ -283,6 +285,34 @@ across the whole snapshot so an index-only guess never takes a pane another reco
 name. A session whose record was updated after
 the snapshot and is not stale counts as already running and is skipped. `restore` has no short
 alias on purpose, like `install`/`uninstall`.
+
+**Suspend** (`session suspend` / `session resume`, window Cmd+S and `⏎`): ends an idle Claude
+Code process with SIGTERM (verified to exit in about a second, leave the pane at a shell
+prompt, and come back under the same id with `claude --resume`) while the session stays on
+the window's list. The process's record leaves `sessions.json` (its `SessionEnd` hook, then
+`sync_sessions`), and `is_stale` is not taught to spare it, because snapshot, restore and the
+terminal lookups behind `bookmark --current` would then count a dead session as running.
+Suspended sessions live in `<data_dir>/suspended.json` instead, each a copy of the record
+plus the pane it ran in. The recorded `pid` is filled once and never refreshed, so before
+signalling, `ps` must show `claude` on the session's terminal; a subagent, a terminal-less
+or non-Claude session is refused (Codex is left out because its hooks may record the shared
+app-server daemon), and so is a turn in progress unless `--force`, which the window never
+passes. The entry is written before the signal and removed again when the process has not
+exited after 10 seconds; nothing sends SIGKILL. Resume tries the recorded pane id first: the
+window name was usually auto-renamed to `claude` while it ran and reads `zsh` afterwards, so
+matching by name could pick another window still called `claude`. When the id is gone (a new
+tmux server), `decide` first takes the current name of the window at the recorded index and
+then lets `snapshot::plan` find the pane as `restore` does, so the index wins over a window
+that reads `claude` again. An entry is dropped as soon as `sessions.json` has a newer record
+for its id (`entries_beside`, used by the window, `session ls` and `resume`), so a session
+resumed by hand or by `cckit-bookmark-resume` leaves the list too; `resume` itself does not
+delete it, so a resume that fails to start loses nothing. For the same rule, `suspended_at`
+is stamped again once the process has exited, since a hook firing during the wait would
+otherwise read as the session running again. The window shows entries as stopped rows
+prefixed `⏸`; Cmd+D on one forgets it. Both row actions take Cmd (plain `s` and `d`
+were one stray key away from ending a process or dropping a row). Flags the session was
+started with are not carried over: re-running the original command line could resend a
+prompt given as an argument.
 
 ## Key Conventions
 

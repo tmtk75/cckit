@@ -8,6 +8,7 @@ pub mod session;
 pub mod setup;
 pub mod snapshot;
 pub mod storage;
+pub mod suspend;
 pub mod theme;
 #[cfg(target_os = "macos")]
 pub mod window;
@@ -21,6 +22,13 @@ use storage::Storage;
 pub fn print_sessions_list() {
     let storage = Storage::new();
     let store = storage.load();
+
+    let suspended = suspend::entries_beside(&store);
+    if !suspended.is_empty() {
+        println!("{} suspended", suspended.len().to_string().cyan());
+        suspend::print_suspended(&suspended);
+        println!();
+    }
 
     if store.sessions.is_empty() {
         println!("No active sessions");

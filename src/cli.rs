@@ -277,6 +277,29 @@ An empty result is not written, so a save taken after a reboot, before anything 
 restored, leaves the snapshot worth restoring in place. The newest 20 are kept.")]
     Snapshot,
 
+    /// Stop a Claude Code session's process and keep it on the list, to resume later
+    #[command(after_help = "\
+The claude process gets SIGTERM, which ends it as cleanly as quitting does, and the
+session moves to <data_dir>/suspended.json with the tmux pane it ran in. The window app
+keeps showing it (marked ⏸) and `session ls` lists it; `session resume` starts it again.
+A session in the middle of a turn is refused unless --force. Claude Code only.")]
+    Suspend {
+        /// Leading part of the session id (the window app suspends the selected row with Cmd+S)
+        session_id: String,
+        #[arg(long, help = "Suspend even while a turn is in progress")]
+        force: bool,
+    },
+
+    /// Resume a suspended session in the tmux pane it ran in (no id: list them)
+    #[command(after_help = "\
+Types `cd <dir> && claude --resume <id>` into the pane, which must sit at a shell prompt.
+The pane is found the way `session restore` finds one, so this works after a reboot too.
+The command-line flags the session was first started with are not carried over.")]
+    Resume {
+        /// Leading part of a suspended session's id
+        session_id: Option<String>,
+    },
+
     /// Resume the sessions of the last `session snapshot` in their tmux panes (dry-run by default)
     #[command(after_help = "\
 Run it after tmux-resurrect has rebuilt the layout. Each session is resumed with
@@ -2768,6 +2791,18 @@ pub fn run() {
                         std::process::exit(1);
                     }
                 }
+                Some(SessionCommands::Suspend { session_id, force }) => {
+                    if let Err(e) = monitor::suspend::run_suspend(&session_id, force) {
+                        eprintln!("{}: {}", "Error".red(), e);
+                        std::process::exit(1);
+                    }
+                }
+                Some(SessionCommands::Resume { session_id }) => {
+                    if let Err(e) = monitor::suspend::run_resume(session_id.as_deref()) {
+                        eprintln!("{}: {}", "Error".red(), e);
+                        std::process::exit(1);
+                    }
+                }
                 Some(SessionCommands::Restore {
                     execute,
                     from,
@@ -3240,6 +3275,9 @@ mod alias_tests {
             ["cckit", "s", "f"],
             // `restore --execute` types into tmux panes.
             ["cckit", "s", "re"],
+            // `suspend` ends a process; `resume` types into a pane.
+            ["cckit", "s", "su"],
+            ["cckit", "s", "res"],
         ] {
             assert!(
                 Cli::try_parse_from(argv).is_err(),

@@ -4,6 +4,7 @@ use crate::monitor::display;
 use crate::monitor::focus;
 use crate::monitor::session::{Session, SessionStatus};
 use crate::monitor::storage::Storage;
+use crate::monitor::suspend;
 use crate::monitor::theme::{self, AgentType, StatusColor, anim, palette, window_layout};
 
 use objc2::rc::Retained;
@@ -388,6 +389,15 @@ pub static AF_ENABLED_PROJECTS: std::sync::LazyLock<Mutex<std::collections::Hash
 static BOOKMARK_LABELS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, String>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
+/// Session ids of the rows that stand for suspended sessions (`suspended.json`), which have
+/// no process: Enter resumes them, Cmd+D forgets them, and Cmd+S does not apply.
+static SUSPENDED_IDS: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+fn is_suspended(session: &Session) -> bool {
+    SUSPENDED_IDS.lock().unwrap().contains(&session.session_id)
+}
+
 /// PROJECT column width in the classic theme once the user has dragged it; `None` keeps the
 /// automatic width. Persisted so a restart keeps it.
 static PROJECT_COL_WIDTH: Mutex<Option<f64>> = Mutex::new(None);
@@ -435,6 +445,7 @@ fn load_sessions() {
     }
 
     let store = storage.load();
+    let suspended = suspend::entries_beside(&store);
     let mut sessions: Vec<Session> = store.sessions.into_values().collect();
     let now = chrono::Utc::now();
     for session in &mut sessions {
@@ -469,6 +480,16 @@ fn load_sessions() {
             }
         }
     }
+    // Suspended sessions are shown as stopped rows, ordered by their last activity.
+    let suspended_ids: std::collections::HashSet<String> = suspended
+        .iter()
+        .map(|e| e.session.session_id.clone())
+        .collect();
+    sessions.extend(suspended.into_iter().map(|e| {
+        let mut s = e.session;
+        s.status = SessionStatus::Stopped;
+        s
+    }));
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
     let labels = load_bookmark_labels();
     let query = FILTER_QUERY.lock().unwrap().clone();
@@ -487,6 +508,7 @@ fn load_sessions() {
         s.tool_count.hash(&mut hasher);
         s.context_used_tokens.hash(&mut hasher);
         labels.get(&s.session_id).hash(&mut hasher);
+        suspended_ids.contains(&s.session_id).hash(&mut hasher);
     }
     let new_fp = hasher.finish();
     let mut fp = SESSION_FINGERPRINT.lock().unwrap();
@@ -496,6 +518,7 @@ fn load_sessions() {
     }
 
     *BOOKMARK_LABELS.lock().unwrap() = labels;
+    *SUSPENDED_IDS.lock().unwrap() = suspended_ids;
     *ALL_SESSIONS.lock().unwrap() = sessions;
     *SESSION_LIST.lock().unwrap() = shown;
 }
@@ -681,14 +704,19 @@ fn load_bookmark_labels() -> std::collections::HashMap<String, String> {
 /// The name a session row shows: `[name #tag]` first when the session is bookmarked, since
 /// that says more about the session than the project does, then the project.
 fn row_display_name(session: &Session) -> String {
-    with_bookmark(
+    let name = with_bookmark(
         session.display_name(),
         BOOKMARK_LABELS
             .lock()
             .unwrap()
             .get(&session.session_id)
             .map(String::as_str),
-    )
+    );
+    if is_suspended(session) {
+        format!("⏸ {name}")
+    } else {
+        name
+    }
 }
 
 fn with_bookmark(name: String, bookmark: Option<&str>) -> String {
@@ -832,8 +860,35 @@ fn status_label(status: &SessionStatus) -> &'static str {
     }
 }
 
+/// macOS virtual key codes (kVK_ANSI_S, kVK_ANSI_D).
+const KEY_S: u16 = 1;
+const KEY_D: u16 = 2;
+
+/// Cmd+D: drop the selected row. A live session's record leaves `sessions.json` (it comes
+/// back at its next hook event); a suspended one is forgotten, its transcript kept.
+fn delete_selected() {
+    let Some(idx) = *SELECTED_INDEX.lock().unwrap() else {
+        return;
+    };
+    let Some(session) = SESSION_LIST.lock().unwrap().get(idx).cloned() else {
+        return;
+    };
+    if is_suspended(&session) {
+        let _ = suspend::discard(&session.session_id);
+    } else {
+        let _ = Storage::new().remove_session(&session.key());
+    }
+    load_sessions();
+    let new_count = SESSION_LIST.lock().unwrap().len();
+    if new_count == 0 {
+        *SELECTED_INDEX.lock().unwrap() = None;
+    } else if idx >= new_count {
+        *SELECTED_INDEX.lock().unwrap() = Some(new_count - 1);
+    }
+}
+
 /// Row to select when moving up. Movement is purely positional: rows without
-/// a TTY are selectable too, so they can be deleted with "d". `focus_selected`
+/// a TTY are selectable too, so they can be deleted with Cmd+D. `focus_selected`
 /// is the one that declines to focus them.
 fn prev_index(current: Option<usize>, count: usize) -> Option<usize> {
     if count == 0 {
@@ -851,7 +906,62 @@ fn next_index(current: Option<usize>, count: usize) -> Option<usize> {
     Some(if from < count { from } else { 0 })
 }
 
+fn selected_session() -> Option<Session> {
+    let index = (*SELECTED_INDEX.lock().unwrap())?;
+    SESSION_LIST.lock().unwrap().get(index).cloned()
+}
+
+/// Cmd+S: stop the selected session's process and keep it as a suspended row. Waiting for the
+/// process to exit takes about a second, so it runs off the main thread; the row changes at
+/// the next refresh. A session mid-turn is refused (the CLI's `--force` has no key here).
+fn suspend_selected() {
+    let Some(session) = selected_session() else {
+        return;
+    };
+    if is_suspended(&session) {
+        return;
+    }
+    std::thread::spawn(move || {
+        // The row can be up to a refresh old; the turn check needs the current status.
+        let Some(session) = Storage::new().load().sessions.remove(&session.key()) else {
+            return;
+        };
+        if let Err(e) = suspend::suspend_session(&session, false) {
+            eprintln!(
+                "[cckit] suspend refused: {e} session={}",
+                session.session_id
+            );
+        }
+    });
+}
+
+/// Enter on a suspended row: type the resume command into its pane, then bring it forward.
+fn resume_selected(session: &Session) {
+    let entry = suspend::SuspendedStore::new().load().ok().and_then(|b| {
+        b.entries
+            .into_iter()
+            .find(|e| e.session.session_id == session.session_id)
+    });
+    let Some(entry) = entry else {
+        return;
+    };
+    match suspend::resume_entry(&entry) {
+        Ok(resumed) => {
+            if let Some(tty) = resumed.tty {
+                let _ = focus::focus_ghostty_tab_by_tty(&tty);
+            }
+        }
+        Err(e) => eprintln!("[cckit] resume failed: {e} session={}", session.session_id),
+    }
+}
+
 fn focus_selected() {
+    if let Some(session) = selected_session()
+        && is_suspended(&session)
+    {
+        resume_selected(&session);
+        return;
+    }
     let sessions = SESSION_LIST.lock().unwrap();
     let index = match *SELECTED_INDEX.lock().unwrap() {
         Some(i) => i,
@@ -1008,12 +1118,25 @@ extern "C" fn key_down(_this: *mut AnyObject, _sel: Sel, event: *mut AnyObject) 
         clear_filter();
         return;
     }
+    // Row actions that stop a process or drop a row take Cmd, so a stray key in the list
+    // cannot reach them.
+    // Cmd+S → suspend the selected session (end its process, keep the row)
+    if cmd && !shift && key_code == KEY_S {
+        suspend_selected();
+        return;
+    }
+    // Cmd+D → remove the selected row (a suspended row is forgotten)
+    if cmd && !shift && key_code == KEY_D {
+        delete_selected();
+        request_redraw();
+        return;
+    }
     // Cmd+0 → fit window height to content
     if cmd && char_str == "0" {
         fit_window_to_content();
         return;
     }
-    // Cmd+1-9 → move window (numpad layout: 7=top-left, 8=top-center, 9=top-right, ...)
+    // Cmd+1-9 → move window (1=top-left, 2=top-center, 3=top-right, ..., 9=bottom-right)
     if cmd && char_str.len() == 1 && char_str.as_bytes()[0].is_ascii_digit() {
         let n = char_str.as_bytes()[0] - b'0';
         if (1..=9).contains(&n) {
@@ -1061,24 +1184,6 @@ extern "C" fn key_down(_this: *mut AnyObject, _sel: Sel, event: *mut AnyObject) 
             "j" => {
                 if let Some(idx) = next_index(current, session_count) {
                     *SELECTED_INDEX.lock().unwrap() = Some(idx);
-                }
-            }
-            "d" => {
-                if let Some(idx) = current {
-                    let sessions = SESSION_LIST.lock().unwrap();
-                    if let Some(session) = sessions.get(idx) {
-                        let key = session.key();
-                        drop(sessions);
-                        let storage = Storage::new();
-                        let _ = storage.remove_session(&key);
-                        load_sessions();
-                        let new_count = SESSION_LIST.lock().unwrap().len();
-                        if new_count == 0 {
-                            *SELECTED_INDEX.lock().unwrap() = None;
-                        } else if idx >= new_count {
-                            *SELECTED_INDEX.lock().unwrap() = Some(new_count - 1);
-                        }
-                    }
                 }
             }
             "f" => {
@@ -3415,7 +3520,7 @@ mod tests {
 
     /// Rows without a TTY (Claude Code / Codex desktop sessions) used to be
     /// skipped by navigation, which left them unreachable and therefore
-    /// impossible to delete with "d". Indices are now purely positional.
+    /// impossible to delete with Cmd+D. Indices are now purely positional.
     #[test]
     fn navigation_is_purely_positional() {
         for count in 1..8usize {

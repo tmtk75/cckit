@@ -396,6 +396,26 @@ Tab Title"; a tab without one is not restored. `--from <file>` restores an older
 `~/Library/Application Support/cckit/tmux-snapshots/`, for when a save was taken after the
 reboot.
 
+### Suspending a session
+
+A session you want to come back to later but not keep running (its `claude` process holds
+memory while it sits idle) can be suspended: the process is ended with SIGTERM, which quits
+it as cleanly as `/exit` does, and the session stays on the window app's list, marked `⏸`.
+
+```bash
+cckit session suspend 78d92d45      # leading part of the session id
+cckit session resume                # list the suspended sessions
+cckit session resume 78d92d45       # start it again in the tmux pane it ran in
+```
+
+In the window app, `Cmd+S` suspends the selected session and `⏎` on a suspended row resumes it.
+Resuming types `cd <dir> && claude --resume <id>` into the pane, which must be at a shell
+prompt; the pane is found again after a reboot the way `session restore` finds one. A session
+in the middle of a turn is refused unless `--force` (the window app never forces). Flags the
+session was first started with (`--model` and the like) are not carried over. Claude Code
+only for now. Suspended sessions are kept in `~/Library/Application Support/cckit/suspended.json`
+and dropped from it once the session runs again, however it was resumed.
+
 ## ls Command
 
 List Claude Code projects with their skills, agents, commands, and MCP servers.
@@ -706,16 +726,22 @@ open dist/CCKit.app
 | Key | Action |
 |-----|--------|
 | `↑↓` / `jk` | Navigate sessions |
-| `⏎` | Focus selected session's terminal |
 | `1-9` | Jump to session by number |
+| `⏎` | Focus selected session's terminal (on a suspended row: resume it in its tmux pane) |
 | `f` | Toggle auto-focus for selected project (or all if none selected). Off by default |
 | `Esc` | Deselect and hide window |
+| `Cmd+S` | Suspend the selected session: end its claude process, keep it on the list |
+| `Cmd+D` | Remove the selected row (a suspended row is forgotten; its transcript stays) |
+| `Cmd+F` | Filter the list (`↑↓` and `⏎` work in the field, `Esc` leaves it) |
+| `Cmd+Backspace` | Clear the filter |
+| `Cmd+0` | Fit the window height to the list |
+| `Cmd+1-9` | Move the window to a 3x3 screen position (1 top-left, 5 center, 9 bottom-right) |
+| `Cmd+,` | Open config file |
+| `Cmd+Shift+,` | Reload config |
 | `Cmd+H` | Hide window |
 | `Cmd+Opt+H` | Hide other apps |
 | `Cmd+M` | Minimize window |
 | `Cmd+Q` | Quit |
-| `Cmd+,` | Open config file |
-| `Cmd+Shift+,` | Reload config |
 
 ## How it works
 

@@ -40,7 +40,7 @@ impl Agent {
     /// The transcript location decides; the model is the fallback for a record whose
     /// transcript path is not known yet. Grok and Antigravity have no resume by id that
     /// cckit can type, so they are left out.
-    fn of(session: &Session) -> Option<Self> {
+    pub(super) fn of(session: &Session) -> Option<Self> {
         if let Some(path) = session.transcript_path.as_deref() {
             if path.contains("/.claude/") {
                 return Some(Self::Claude);
@@ -57,7 +57,7 @@ impl Agent {
         }
     }
 
-    fn resume_command(self, session_id: &str) -> String {
+    pub(super) fn resume_command(self, session_id: &str) -> String {
         match self {
             Self::Claude => format!("claude --resume {session_id}"),
             Self::Codex => format!("codex resume {session_id}"),
@@ -105,14 +105,14 @@ pub struct SnapPane {
 
 /// One line of `tmux list-panes -a`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PaneInfo {
-    tty: String,
-    pane: String,
-    session: String,
-    window: u32,
-    pane_index: u32,
-    command: String,
-    window_name: String,
+pub(super) struct PaneInfo {
+    pub(super) tty: String,
+    pub(super) pane: String,
+    pub(super) session: String,
+    pub(super) window: u32,
+    pub(super) pane_index: u32,
+    pub(super) command: String,
+    pub(super) window_name: String,
 }
 
 /// Tab-separated; the window name goes last since it is free text.
@@ -137,7 +137,7 @@ fn parse_panes(listing: &str) -> Vec<PaneInfo> {
 }
 
 /// Every pane of the running tmux server, or `None` when there is no server.
-fn list_panes() -> Option<Vec<PaneInfo>> {
+pub(super) fn list_panes() -> Option<Vec<PaneInfo>> {
     let out = std::process::Command::new("tmux")
         .args(["list-panes", "-a", "-F", PANE_FORMAT])
         .output()
@@ -150,7 +150,7 @@ fn list_panes() -> Option<Vec<PaneInfo>> {
 
 /// A pane or tab sitting at a shell prompt. Login shells are reported as `-zsh` by tmux
 /// and as `-/bin/zsh` by `ps`.
-fn is_shell(command: &str) -> bool {
+pub(super) fn is_shell(command: &str) -> bool {
     let command = command.trim().trim_start_matches('-');
     matches!(
         command.rsplit('/').next().unwrap_or(command),
@@ -489,7 +489,7 @@ pub fn run_snapshot() -> Result<(), String> {
 
 /// What `restore` does with one recorded session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Decision {
+pub(super) enum Decision {
     /// Type `keys` into `pane`; `note` says what differed from the record, if anything.
     Resume {
         pane: String,
@@ -506,7 +506,7 @@ enum Decision {
 /// the whole snapshot, so an index-only guess never takes the pane a later record finds by
 /// name. Only a pane at a shell prompt is typed into: anything else would get the command
 /// as its input.
-fn plan(
+pub(super) fn plan(
     snapshot: &Snapshot,
     panes: &[PaneInfo],
     running: &HashSet<String>,
@@ -616,7 +616,7 @@ fn locate<'a>(
 
 /// Quote a word for the shell the keys are typed into. `=` is quoted because zsh expands
 /// a leading `=cmd` to the command's path, which would break `-t =session`.
-fn shell_quote(s: &str) -> String {
+pub(super) fn shell_quote(s: &str) -> String {
     let safe = !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "/._-+@%:,".contains(c));
@@ -627,7 +627,7 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
-fn short_path(path: &str) -> String {
+pub(super) fn short_path(path: &str) -> String {
     match dirs::home_dir() {
         Some(home) => {
             let home = home.to_string_lossy();
@@ -766,7 +766,7 @@ pub fn run_restore(from: Option<&Path>, execute: bool, interval_secs: u64) -> Re
 
 /// Type `keys` into `pane` and press Enter. `-l` sends the text literally, so nothing in
 /// it is read as a key name.
-fn send_keys(pane: &str, keys: &str) -> Result<(), String> {
+pub(super) fn send_keys(pane: &str, keys: &str) -> Result<(), String> {
     for args in [
         vec!["send-keys", "-t", pane, "-l", "--", keys],
         vec!["send-keys", "-t", pane, "Enter"],
